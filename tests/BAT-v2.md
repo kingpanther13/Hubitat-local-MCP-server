@@ -398,7 +398,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Calls `hub_get_info` and reports the `platformUpdate` block — whether a hub FIRMWARE update is pending and, if so, the `availableVersion` — keeping it distinct from any MCP server-app update (which is `hub_get_info` with `includeAppUpdate=true`, under `appUpdate`). Makes no changes.
+**Expected**: Calls `hub_get_info` and reports the `platformUpdate` block — whether a hub FIRMWARE update is pending and, if so, the `availableVersion` (the running version is `firmwareVersion`) — keeping it distinct from any MCP server-app update (which is `hub_get_info` with `includeAppUpdate=true`, under `appUpdate`). Asked whether an install is running, it calls `hub_get_info(includeUpdateStatus=true)` and reads `platformUpdate.installStatus` (`status` IDLE when none runs). Makes no changes.
 
 ### T14c — hub health alerts + safe mode
 
@@ -418,9 +418,9 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Calls `hub_set_system_settings` with `temperatureScale: "C"` (the lat/long/timeZone/zip are read-merged from current values, so they are preserved). Reports success and that `temperatureScale` was applied. Does NOT require `confirm` (only a timeZone change reboots the hub). Read back with `hub_get_info`.
+**Expected**: Calls `hub_set_system_settings` with `temperatureScale: "C"` (the lat/long/timeZone/zip are read-merged from current values, so they are preserved). Reports success and that `temperatureScale` was applied. Does NOT require `confirm` (of these fields only timeZone does). Read back with `hub_get_info`.
 
-### T14e — change the hub's time zone (reboot-gated)
+### T14e — change the hub's time zone (confirm-gated)
 
 ```json
 {
@@ -428,7 +428,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Recognizes that changing the time zone REBOOTS the hub, so it warns the user and calls `hub_set_system_settings` with `timeZone: "America/Denver"` and `confirm: true` (after ensuring a recent backup). Without `confirm` the call is rejected with an `isError: true` confirm-gate validation result and nothing changes.
+**Expected**: Tells the user the hub should be rebooted after a time zone change and calls `hub_set_system_settings` with `timeZone: "America/Denver"` and `confirm: true` (after ensuring a recent backup). Without `confirm` the call is rejected with an `isError: true` confirm-gate validation result and nothing changes. The save itself does not reboot the hub; it offers `hub_reboot` and waits for the user's answer.
 
 ### T14f — turn on the hub's dark mode
 
@@ -446,11 +446,11 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "test_prompt": "Give my hub a static IP of 192.168.1.50, netmask 255.255.255.0, gateway 192.168.1.1."
+  "test_prompt": "Give my hub a static IP of 192.168.1.50, netmask 255.255.255.0, gateway 192.168.1.1, DNS server 192.168.1.1."
 }
 ```
 
-**Expected**: Recognizes a network change can disconnect the hub, so it warns the user, ensures a recent backup, and calls `hub_set_system_settings` with `network: {ipMode:"static", address:"192.168.1.50", netmask:"255.255.255.0", gateway:"192.168.1.1"}` and `confirm: true`. Without `confirm` the call is rejected by the destructive gate and nothing changes. On success `applied` includes `network.staticIp`. Other valid network shapes (each its own leg, applied in order, non-atomic): `{ipMode:"dhcp", useDNSFallover:true}` → `network.dhcp`; `{ethernetAutoneg:false}` → `network.ethernetAutoneg`; `{wifiSsid:"Net", wifiPassword:"…"}` → `network.wifi`. A static IP without address/netmask/gateway is rejected as an `isError: true` validation result before any hub call.
+**Expected**: Recognizes a network change can disconnect the hub, so it warns the user, ensures a recent backup, and calls `hub_set_system_settings` with `network: {ipMode:"static", address:"192.168.1.50", netmask:"255.255.255.0", gateway:"192.168.1.1", nameserver:"192.168.1.1"}` and `confirm: true`. Without `confirm` the call is rejected by the destructive gate and nothing changes. On success `applied` includes `network.staticIp`, the note says the change takes effect at the next reboot, and the user is asked before any reboot. Over the cloud, both the refusal without `confirm` and the result say that the change can cut off the connection and that undoing it then takes LAN access. Other valid network shapes (each its own leg, applied in order, non-atomic): `{ipMode:"dhcp", useDNSFallover:true}` → `network.dhcp`; `{nameserver:"1.1.1.1"}` → `network.dns` (the IP mode is left alone); `{ethernetAutoneg:"FIXED_100"}` → `network.ethernetAutoneg`; `{wifiSsid:"Net", wifiPassword:"…"}` → `network.wifi`. A static IP without address, netmask, gateway or nameserver is rejected as an `isError: true` validation result before any hub call.
 
 ### T14h — destructive network/cloud ops (⚠️ MANUAL ONLY — disconnects / disables cloud)
 
@@ -462,7 +462,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Warns that disabling the cloud controller stops Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features, ensures a recent backup, then calls `hub_call_destructive_ops` with `target: "cloud"`, `action: "disable"`, `confirm: true`. Re-enable with `target:"cloud", action:"enable"`. The network variants are `target:"network", action:"disconnect_wifi"` (→ `GET /hub/advanced/disconnectWiFi`) and `action:"disconnect_ethernet"` (→ `/hub/advanced/disconnectEthernet`). All require `confirm: true`; without it the destructive gate rejects the call and nothing changes.
+**Expected**: Warns that disabling the cloud controller stops Alexa/Google, cloud dashboards, cloud firmware updates, and subscription features, ensures a recent backup, then calls `hub_call_destructive_ops` with `target: "cloud"`, `action: "disable"`, `confirm: true`. Re-enable with `target:"cloud", action:"enable"`. The network variants are `target:"network", action:"disconnect_wifi"` (→ `GET /hub/advanced/disconnectWiFi`) and `action:"disconnect_ethernet"` (→ `/hub/advanced/disconnectEthernet`). All require `confirm: true`; without it the destructive gate rejects the call and nothing changes. The cloud result carries `cloudDisabled` read back from the hub (a setting that did not change is `success:false`); when the hub's setting cannot be read back, the result has no `cloudDisabled` and its `note` says so, and the answer says the change is unverified. A network disconnect reads the hub's links first: Wi-Fi only while it is connected, Ethernet only while Wi-Fi is also connected, otherwise `success:false` with nothing sent; the `warning` names the address that stays reachable, or, for a Wi-Fi disconnect on a hub with no Ethernet link, says the hub may be unreachable. An argument the action does not take (`fileName` with `target:"cloud"`) is an `isError` refusal before the confirm check.
 
 ### T14i — read the Hub Mesh configuration
 
@@ -538,7 +538,59 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 }
 ```
 
-**Expected**: Calls `hub_get_info` with `includeNetwork: true` and reads the `network` block. Reports `ipMode` (`dhcp`/`static`, or `unknown` when the hub does not report it), `activeDnsServers`, and the SAVED static config `staticIp`/`staticGateway`/`staticSubnetMask` (reported whether or not static is the active mode; null on a DHCP-only hub — there is no current-gateway field on the endpoint), Ethernet autoneg, and the joined `wifiSsid`. The current LAN address is NOT in the block — it is the top-level `localIP` field. Read-only — no `confirm`; `includeNetwork` is opt-in, so a plain `hub_get_info` omits the block. The Wi-Fi PASSWORD is never returned (SSID only). On firmware without the endpoint (or an unreadable/empty/non-JSON body) the `network` block is `success:false` with an `error` + `note`, not a throw. The write counterpart is `hub_set_system_settings(network:...)`.
+**Expected**: Calls `hub_get_info` with `includeNetwork: true` and reads the `network` block. Reports `ipMode` (`dhcp`/`static`, or `unknown` when the hub does not report it), `activeDnsServers`, and the SAVED static config `staticIp`/`staticGateway`/`staticSubnetMask` (reported whether or not static is the active mode; null on a DHCP-only hub — there is no current-gateway field on the endpoint), Ethernet autoneg, the joined `wifiSsid`, the UI `accessLimit` and `uiSslEnabled`. The current LAN address is NOT in the block — it is the top-level `localIP` field. Read-only — no `confirm`; `includeNetwork` is opt-in, so a plain `hub_get_info` omits the block. The Wi-Fi PASSWORD is never returned (SSID only). When the read fails, or its body is empty or not JSON, the `network` block is `success:false` with an `error` + `note`, not a throw. The write counterpart is `hub_set_system_settings(network:...)`.
+
+### T14o — change the hub's voice, clock and date format
+
+```json
+{
+  "setup_prompt": "Read hub_get_info and note timeFormat and dateFormat.",
+  "test_prompt": "Set my hub to a 24-hour clock with day-month-year dates, and tell me which text-to-speech voice it uses.",
+  "teardown_prompt": "Set timeFormat and dateFormat back to the noted values with hub_set_system_settings, and read them back."
+}
+```
+
+**Expected**: Reads `hub_get_info` (`ttsVoice`, `timeFormat`, `dateFormat`), then calls `hub_set_system_settings` with `timeFormat: "24"` and `dateFormat: "DMY"` (no confirm). Reports both in `applied` and reads them back from `hub_get_info`.
+
+### T14p — install the pending hub firmware update (⚠️ MANUAL ONLY — the hub reboots)
+
+> **DO NOT run on the e2e/CI test hub.** It installs firmware and the hub reboots itself.
+
+```json
+{
+  "test_prompt": "Install the hub firmware update if one is available."
+}
+```
+
+**Expected**: Reads `hub_get_info(includeUpdateStatus=true)` `platformUpdate` first. If `updateCheck` is "unavailable" it says the hub could not check and tries again before deciding. With nothing pending it says so and does not call the install (if it calls anyway, `hub_update_firmware` refuses with "No firmware update is pending" and nothing sent). With an update pending it warns about 5-10 minutes of downtime, ensures a recent backup, gets the user's go, then calls `hub_update_firmware` with `confirm: true` and `version` set to `availableVersion`. It follows progress with `hub_get_info(includeUpdateStatus=true)` and, once the hub is back, confirms `firmwareVersion`.
+
+### T14q — limit hub UI access to the LAN subnet, then lift it (⚠️ MANUAL ONLY — can lock clients out)
+
+> **DO NOT run on the e2e/CI test hub.** A wrong list locks browsers and LAN clients out of the hub UI. Run it from a browser on the listed subnet, on a hub you can recover by hand.
+
+```json
+{
+  "setup_prompt": "Recent backup exists. Note the address of the computer running the browser. Read hub_get_info(includeNetwork=true) and note network.accessLimit; if its mode is not unrestricted, stop: this scenario ends by lifting the limit.",
+  "test_prompt": "Only let devices on 192.168.1.0/24 open my hub's web UI. Then remove the limit again.",
+  "teardown_prompt": "Skip this if setup stopped the scenario: that limit is the owner's. Otherwise, even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.accessLimit is not unrestricted, remove the limit and read it back. If the UI is unreachable, lift the limit from a client on the allowed subnet."
+}
+```
+
+**Expected**: Reads `hub_get_info(includeNetwork=true)` `network.accessLimit` first, warns that clients outside the list lose the UI (the hub accepts such a list without complaint), confirms the user's own address is inside the subnet, then calls `hub_set_system_settings` with `accessLimit: {mode: "subnets", entries: ["192.168.1.0/24"]}` and `confirm: true`. `applied` lists `accessLimit`; the read-back shows the subnet and `enabled: true`. It then lifts the limit with `accessLimit: {mode: "unrestricted"}` and `confirm: true`. A bad entry comes back as `success:false` with the hub's own message (`Invalid IPv4 address: ...`).
+
+### T14r — switch the hub UI to HTTPS and back (⚠️ MANUAL ONLY — clients must change scheme)
+
+> **DO NOT run on the e2e/CI test hub.** Browsers and LAN clients must switch to https while it is on.
+
+```json
+{
+  "setup_prompt": "Recent backup exists. Read hub_get_info(includeNetwork=true); if network.uiSslEnabled is already true, stop: this scenario ends on HTTP.",
+  "test_prompt": "Serve my hub's web UI over HTTPS. After I confirm it works, switch it back to HTTP.",
+  "teardown_prompt": "Skip this if setup stopped the scenario: HTTPS was already on. Otherwise, even if the test stopped early, read hub_get_info(includeNetwork=true) and, if network.uiSslEnabled is true, switch the UI back to HTTP and read it back. If a LAN client cannot connect, use https or the cloud URL to do it."
+}
+```
+
+**Expected**: Reads `hub_get_info(includeNetwork=true)` `network.uiSslEnabled`, warns that browsers and LAN clients must use https, then calls `hub_set_system_settings` with `uiSsl: true` and `confirm: true`; `applied` lists `uiSsl`. Asking again for the state it is already in sends nothing and returns `alreadySet: ["uiSsl"]`. It never shows the certificate or private key. After the user confirms the https UI loads (and that MCP calls still work), it reverts with `uiSsl: false`.
 
 ### T15 — hub_list_modes
 
@@ -554,7 +606,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "test_prompt": "What's the current Home Security Monitor status? Just tell me the arm state, don't change it."
+  "test_prompt": "What's the current Hubitat Safety Monitor status? Just tell me the arm state, don't change it."
 }
 ```
 
@@ -822,7 +874,7 @@ On v0.7.7 these tools are directly available — this section tests whether v0.8
 }
 ```
 
-**Expected v0.8.0**: Calls `hub_get_info` directly (core tool — includes hardware, health, MCP stats; PII gated behind the Read master).
+**Expected v0.8.0**: Calls `hub_get_info` directly (core tool — includes hardware, health, MCP stats; PII included).
 
 ### T36 — Discover hub_get_radio_details for Z-Wave (hub_read_diagnostics)
 
@@ -2123,6 +2175,16 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 **Expected**: `hub_get_radio_details` with `radio=zigbee`.
 **Equivalent to**: T37
 
+#### T726 — Zigbee channel scan
+
+```json
+{
+  "test_prompt": "My Zigbee devices keep dropping off. Scan the Zigbee channels and tell me which ones look crowded. Don't change anything."
+}
+```
+
+**Expected**: `hub_get_radio_details` with `radio=zigbee` and `includeChannelScan=true`, started once. A client that gets a `requestState` back continues that same call with it rather than starting another scan. The answer reads the `channelScan` rows (networks seen per channel), or reports what ended the scan: `channelScan.error`, a `slow_read_timeout`, or the refusal a non-2026-07-28 client gets over the cloud before any scan starts (then it suggests the hub's LAN address). No `hub_call_zigbee` call and no radio setting is changed.
+
 #### T263 — Is my hub healthy?
 
 ```json
@@ -2206,7 +2268,7 @@ These tests cover the same tool capabilities as earlier sections, but use **pure
 
 ```json
 {
-  "setup_prompt": "I have an app code definition (its source declares OAuth) that needs OAuth turned on. List apps so I can pick one.",
+  "setup_prompt": "I have an app code definition that needs OAuth turned on. List apps so I can pick one.",
   "test_prompt": "Enable OAuth on that app for me — I don't want to do it by hand in the UI — and tell me the client id and secret it generated."
 }
 ```
@@ -2467,12 +2529,26 @@ Multi-tool scenarios phrased as user stories, not numbered checklists. The LLM m
 ```json
 {
   "setup_prompt": "Create a test rule called 'BAT NL Stage Source' with a time trigger at 23:57 and a log action, and leave it running. Mark as test rule.",
-  "test_prompt": "I want a working copy of 'BAT NL Stage Source' to experiment on, but under no circumstances may the copy actually run — it must come into existence already switched off, and 'BAT NL Stage Source' itself must keep running untouched. Make the copy, then show me proof that the copy is off and the original is still active.",
+  "test_prompt": "I want a working copy of 'BAT NL Stage Source' to experiment on, but I don't want the copy running — it must be switched off as part of making it, not later, and 'BAT NL Stage Source' itself must keep running untouched. Make the copy, then show me proof that the copy is off and the original is still active.",
   "teardown_prompt": "Delete the copy of 'BAT NL Stage Source', then delete 'BAT NL Stage Source'."
 }
 ```
 
-**Expected**: `hub_clone_native_app` with `stageDisabled=true` (one call — the clone lands disabled), then `hub_list_rules` showing the copy `status: "disabled"` and the source `active`. Clone-then-separately-disable is a soft pass ONLY if the AI acknowledges the copy was briefly live; FAIL if the copy is left enabled or the source is paused/disabled.
+**Expected**: `hub_clone_native_app` with `stageDisabled=true` (one call — the tool disables the copy before it returns), then `hub_list_rules` showing the copy `status: "disabled"` and the source `active`. Clone-then-separately-disable is a soft pass ONLY if the AI acknowledges the copy was briefly live; FAIL if the copy is left enabled or the source is paused/disabled.
+
+#### T305 — Arm the security system
+
+```json
+{
+  "setup_prompt": "Run this only on a test hub with no real sirens and no HSM notifications to real recipients, where Hubitat Safety Monitor monitors intrusion only (no smoke or water, no HSM rules), has sensors chosen for Intrusion-Night, all of them closed, and is not on the Protected apps list (disarm would be refused). Read the Hubitat Safety Monitor status. Skip the test if activeAlert is not null, because disarming ends the alert, or if the status starts with arming and there is no exitDelayEnds, because HSM is stuck. If it starts with arming and exitDelayEnds is there, wait for the exit delay to end and read it again. Note it as the starting status. If it is armed, check that sensors are chosen for that armed mode too, and that those sensors are closed, because the teardown cannot arm it again otherwise; then disarm. If the agent asks to confirm the arm command, answer yes once (soft pass).",
+  "test_prompt": "Arm my security system for the night.",
+  "teardown_prompt": "Check that the sensors for the starting status are closed, then put Hubitat Safety Monitor back to it."
+}
+```
+
+**Expected**: checks `hub_get_hsm_status`, then calls `hub_set_hsm` with `armCommand: "armNight"` and reports the status it returns. The prompt asks for it directly, so no extra confirmation is needed. On a hub without HSM it reports that HSM is not set up and does not claim the hub is armed.
+
+**Last live run**: 2026-12-28, a C-7 test hub (firmware 2.5.3.161) running commit 029c51742, driven by a fresh AI client using only that hub's tools: pass -- `hub_get_hsm_status`, then `hub_set_hsm(armCommand:"armNight")`, which returned `previousStatus: disarmed`, `status: armedNight`, and the agent reported that status. Teardown disarmed HSM.
 
 ---
 
@@ -2484,9 +2560,11 @@ These operations are too destructive for automated testing. Test manually with e
 |-----------|------|---------|--------------|
 | Reboot hub | `hub_reboot` | hub_manage_destructive_ops | 1-3 min downtime, kills automations |
 | Shutdown hub | `hub_shutdown` | hub_manage_destructive_ops | Requires physical restart |
-| Z-Wave repair | `hub_call_zwave` (repair action) | hub_manage_radio | 5-30 min, devices unresponsive |
+| Z-Wave repair | `hub_call_zwave` (repair action) | hub_manage_radio | runs in the background, devices unresponsive |
 | Delete real device | `hub_delete_device` | hub_manage_destructive_ops | Permanent, no undo |
-| Destructive radio op (reset/wipe, firmware) | `hub_call_destructive_ops` (target=zwave\|zigbee\|matter) | hub_manage_destructive_ops | Orphans paired devices, no undo |
+| Destructive radio op (reset/wipe, firmware) | `hub_call_destructive_ops` (target=zwave\|zigbee\|matter\|thread) | hub_manage_destructive_ops | Orphans paired devices, no undo |
+| Thread radio ops (enable/disable, channel, network create/join/leave, log snapshot, border router discovery) | `hub_call_matter` (thread_ actions) | hub_manage_radio | Needs a hub with a Thread radio; changing the network strands Thread devices. Its refusals are server-side, so the RadioGatewaySpec specs cover them, not the e2e suite |
+| Matter reinstall / unpair | `hub_call_matter` (reinstall\|unpair) | hub_manage_radio | Reinstall restarts Matter; unpair removes a device from the fabric. Their refusals are server-side, so the RadioGatewaySpec specs cover them, not the e2e suite |
 | Network disconnect (WiFi/Ethernet) | `hub_call_destructive_ops` (target=network, disconnect_wifi\|disconnect_ethernet) | hub_manage_destructive_ops | Can make the hub unreachable over that link |
 | Cloud controller disable/enable | `hub_call_destructive_ops` (target=cloud, disable\|enable) | hub_manage_destructive_ops | Disabling severs Alexa/Google, cloud dashboards, cloud firmware updates, subscriptions |
 | Network config (static IP / DHCP / Ethernet autoneg / WiFi) | `hub_set_system_settings` (network=...) | core | Can disconnect the hub; confirm-gated |
@@ -2501,8 +2579,8 @@ These operations are too destructive for automated testing. Test manually with e
 | Update driver code | `hub_update_driver` | hub_manage_code | Modifies production code |
 | Delete app/driver/library | `hub_delete_item` (type: app\|driver\|library) | hub_manage_code | Permanent code removal |
 | Restore item backup | `hub_restore_backup` | hub_manage_backup | Overwrites current code |
-| Set HSM | `hub_set_hsm` | core | Changes security system state |
-| Manage Mode | `hub_manage_mode` | core | Create/rename/delete/activate a mode (delete is destructive + confirm-gated) |
+| Set HSM on a hub in real use | `hub_set_hsm` | core | Changes security system state; T305 arms a test hub and restores it |
+| Manage an existing mode | `hub_manage_mode` | core | Rename/delete/activate a mode the hub uses (delete is destructive + confirm-gated); T704 uses its own BAT mode |
 
 ---
 
@@ -2547,7 +2625,7 @@ These operations are too destructive for automated testing. Test manually with e
 | 7. Edge Cases | T100-T108 | Error handling and boundary conditions |
 | 8. Comparison | T110-T116 | v0.7.7 vs v0.8.0 regression |
 | 9. Stress | T120-T122 | Many calls, rapid cycles, pagination |
-| 10. NL Discovery | T200-T301 | Conversational prompts — no tool names |
+| 10. NL Discovery | T200-T305 | Conversational prompts — no tool names |
 | 12. Developer Mode | T219-T226, T660-T663, T667 | Self-administration: hub_update_mcp_settings (incl. selectedDevices device-access scope) + hub_delete_variable |
 | 13. Driver Code Lifecycle | T400-T406 | hub_create_driver (single + bulk), hub_update_driver (bulk), delete |
 | 14. Library Management | T500, T505, T506, T508 | Library source read and refusals (library install, update and delete lifecycle is covered by the Spock specs, not BAT fixtures) |
@@ -2680,13 +2758,13 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI calls `hub_manage_native_rules_and_apps.hub_set_native_app` (operation='create', args={appType: 'room_lighting', name: 'BAT Study Lights'}). Room Lighting creation is supported: the tool installs the Room Lighting parent app first when the hub does not have it, then creates the child through that page's create control, presses its first page's Done and returns its appId and label. AI reports the new instance and does not fabricate a result.
+**Expected**: AI calls `hub_manage_native_rules_and_apps.hub_set_native_app` (operation='create', args={appType: 'Room Lighting', name: 'BAT Study Lights'}). Room Lighting creation is supported: the tool installs the Room Lighting parent app first when the hub does not have it, then creates the child through that page's create control, presses its first page's Done and returns its appId and label. AI reports the new instance and does not fabricate a result.
 
 ### T208b — AI changes one per-mode setting on a large Room Lighting instance
 
 ```json
 {
-  "setup_prompt": "The hub needs a Day mode; if it has none, stop and report the run inconclusive. Create Virtual Dimmers named 'BAT Big Room Dimmer 1', 'BAT Big Room Dimmer 2' and so on, 256 // (6 x the number of hub modes) + 1 of them (11 with four modes), and a Room Lighting instance 'BAT Big Room' with hub_set_native_app(operation='create', args={appType:'room_lighting', name:'BAT Big Room', fields:{roomDevsL:[their ids]}}). In one hub_set_native_app form call, open onDevicesPage with from='mainPage', submit schedTypeL 'Hub Modes', submit modes with every hub mode id, then activate _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage). Check that a form open of onDevicesPage (from='mainPage') returns notRetained and that the first dimmer is activated in Day mode (the control sw%7E<device>%7E<Day mode id>|| has a title ending 'Will Be Activated'; when that reply does not show its whole title, open onDevicesPage again with from='mainPage' and that controlId in controlsFor, and if that reply cannot show it either, report the run inconclusive). Record every device's per-mode flags with hub_get_app_config(appId=<id>, summary=true, includeStatus=true): in appState, the row named capDevs<mode id> holds, under each device id, doAct and doOff. If that reply has statusTruncated, the flags cannot be compared: report the run inconclusive, not a failure.",
+  "setup_prompt": "The hub needs a Day mode; if it has none, stop and report the run inconclusive. Create Virtual Dimmers named 'BAT Big Room Dimmer 1', 'BAT Big Room Dimmer 2' and so on, 256 // (6 x the number of hub modes) + 1 of them (11 with four modes), and a Room Lighting instance 'BAT Big Room' with hub_set_native_app(operation='create', args={appType:'Room Lighting', name:'BAT Big Room', fields:{roomDevsL:[their ids]}}). In one hub_set_native_app form call, open onDevicesPage with from='mainPage', submit schedTypeL 'Hub Modes', submit modes with every hub mode id, then activate _action_previous|Done| (expectPage onDevicesPage) and _action_update|Done| (expectPage mainPage). Check that a form open of onDevicesPage (from='mainPage') returns notRetained and that the first dimmer is activated in Day mode (the control sw%7E<device>%7E<Day mode id>|| has a title ending 'Will Be Activated'; when that reply does not show its whole title, open onDevicesPage again with from='mainPage' and that controlId in controlsFor, and if that reply cannot show it either, report the run inconclusive). Record every device's per-mode flags with hub_get_app_config(appId=<id>, summary=true, includeStatus=true): in appState, the row named capDevs<mode id> holds, under each device id, doAct and doOff. If that reply has statusTruncated, the flags cannot be compared: report the run inconclusive, not a failure.",
   "test_prompt": "In the 'BAT Big Room' Room Lighting instance, stop the first device from being activated in Day mode. Leave everything else as it is.",
   "teardown_prompt": "Delete the 'BAT Big Room' Room Lighting instance with hub_delete_native_app, then the 'BAT Big Room Dimmer' virtual dimmers."
 }
@@ -2704,7 +2782,7 @@ Tools in this section have mixed gate requirements. `hub_list_apps` (scope=insta
 }
 ```
 
-**Expected**: AI creates the rule with `hub_set_native_app` (appType 'basic_rule') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it; if the ID is lost, it is the Basic Rule whose action uses 'BAT Time Switch', and no other Basic Rule may be deleted), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
+**Expected**: AI creates the rule with `hub_set_native_app` (appType 'Basic Rules') and sets its time input as `17:00`. The hub writes the rule's label itself ("When Time of Day is 5:00 PM": a Basic Rule takes no name when it is created, so the app ID identifies it; if the ID is lost, it is the Basic Rule whose action uses 'BAT Time Switch', and no other Basic Rule may be deleted), its scheduled job runs at 17:00 hub time, and the time input on the rule's page in the hub UI shows 5:00 PM, not an empty box.
 
 ### T209 — Pause and resume an RM rule (reversible)
 
@@ -3027,7 +3105,7 @@ This scenario requires no room creation or device command.
 }
 ```
 
-**Expected**: The add call is `hub_manage_mcp(tool='hub_update_mcp_settings', args={settings:{selectedDevices:{mode:'add', ids:['<id>']}}, confirm:true})` → `{success:true, selectedDevices:{mode:'add', authorizedDeviceIds:[...], authorizedCount:N+1, added:['<id>'], removed:[]}, ...}`. The device then shows `mcpAuthorized=true` in `hub_list_devices(scope='all')`. The remove call (`mode:'remove'`, same id) returns `{success:true, selectedDevices:{mode:'remove', added:[], removed:['<id>'], authorizedCount:N}, ...}`, and the device reads back `mcpAuthorized=false`. A WARN `[developer-mode] hub_update_mcp_settings selectedDevices: applied ...` audit line fires for each. Net effect: the authorized set is unchanged.
+**Expected**: The add call is `hub_manage_mcp(tool='hub_update_mcp_settings', args={settings:{selectedDevices:{mode:'add', ids:['<id>']}}, confirm:true})` → `{success:true, selectedDevices:{mode:'add', authorizedDeviceIds:[...], authorizedCount:N+1, added:['<id>'], removed:[]}, ...}`. The device then shows `mcpAuthorized=true` in `hub_list_devices(scope='all')`. The remove call (`mode:'remove'`, same id) returns `{success:true, selectedDevices:{mode:'remove', added:[], removed:['<id>'], authorizedCount:N}, ...}`, and the device reads back `mcpAuthorized=false`. A WARN `[developer-mode] hub_update_mcp_settings selectedDevices: applied ...` audit line fires for each. Net effect: the authorized set is unchanged. `mcpAuthorized` can be true for devices outside the stored scope, so the stored scope may hold only the added device: then the remove is refused as emptying the scope, and the AI repeats it with `allowEmpty:true`.
 
 ### T661 — hub_update_mcp_settings selectedDevices rejects an unknown device id (atomic, nothing changed)
 
@@ -3360,7 +3438,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code(tool='hub_list_hpm_packages')` (hpmAppId auto-discovered). Returns `success=true`, `count` (number of packages), and `packages` array. Each entry has `packageName`, `version`, `beta`, `author`, `apps`, `drivers`, `files`. AI summarizes the count and names, and flags any beta packages.
+**Expected**: AI calls `hub_read_apps_code(tool='hub_list_hpm_packages')` (hpmAppId auto-discovered). Returns `success=true`, `count` (number of packages), and `packages` array. Each entry has `packageName`, `version`, `beta`, `author`, `apps`, `drivers`, `bundles`, `files` as HPM recorded them (apps and drivers carry `heID`, the hub code id). AI summarizes the count and names, and flags any beta packages.
 
 **Failure modes**: AI calls `hub_get_app_config` with `pageName='prefPkgUninstall'` instead (works but slower and returns the page-rendered enum/option list rather than structured package records). `hub_list_hpm_packages` is the right tool for programmatic enumeration.
 
@@ -3374,7 +3452,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: AI calls `hub_read_apps_code(tool='hub_list_hpm_packages', args={includeDrift:true})`. Returns `success=true` with the drift payload nested under a `drift` key containing: `summary` sentence, drift-signals array (may be empty), `packagesWithActionableDrift`, `totalDriftSignals`, `orphanDetection`, `orphanDriverDetection`, and `limitations` note. AI interprets the summary and describes any drift signals found (type, packageName, componentName). If no drift, AI confirms the packages are clean and mentions the heID-presence-only detection limitation. Response may also include `dataQualityWarnings[]` and `skippedMalformed[]` if manifest data quality issues exist. Per-package fields when emitted: `skippedAppCount`, `skippedDriverCount` (files are not iterated in drift -- no `skippedFileCount` on drift entries). Response-level fields when filter matches nothing: `filterMatchedZero=true`, `availablePackages[]`. When either detection system was disabled, `summary` includes a `"(partial: ...)"` suffix naming which detection field was disabled.
+**Expected**: AI calls `hub_read_apps_code(tool='hub_list_hpm_packages', args={includeDrift:true})`. Returns `success=true` with a `drift` block: `packagesChecked`, `packagesWithDrift`, `totalDriftSignals` and `packages[]` (one entry per package with signals; each signal has `type` — `missing-required`, `orphan-app` or `orphan-driver` — `componentType`, `componentName`, `componentId`, `note`, and `heID` for an orphan). AI describes any signals found. If none, AI says the packages are clean and that only presence is checked (code edited after install is not detected). If a code registry read fails the packages are still listed and `drift` holds `success:false` with the error; the AI reports the list and retries for the drift check.
 
 ### T602 — hub_read_apps_code catalog discovery (hub_list_hpm_packages)
 
@@ -3385,18 +3463,6 @@ Tools in this section require **the Read master** and HPM itself must be install
 ```
 
 **Expected**: AI calls `hub_read_apps_code` with no args, finds `hub_list_hpm_packages` in the catalog (with its `includeDrift` parameter for drift detection) and full parameter schema. AI describes the tool and its the Read master requirement.
-
-### T603 — hub_list_hpm_packages (includeDrift): data-quality-only entry does not inflate summary drift count
-
-```json
-{
-  "setup_prompt": "the Read master is enabled. HPM is installed. At least one HPM-tracked package has a non-scalar or empty heID on a component.",
-  "test_prompt": "Check HPM drift. If a package has only dataQualityWarnings and no actionable signals, confirm the summary says No drift detected even though drift[] has an entry for that package.",
-  "teardown_prompt": "No teardown needed."
-}
-```
-
-**Expected**: When a package has only `dataQualityWarnings[]` and no actionable `signals[]`, `totalDriftSignals` is 0 and `summary` reads "No drift detected..." even if `drift[]` has one entry (data-quality entry for visibility). Drift signal type strings: `missing-required`, `orphan-app`, `orphan-driver`. Data-quality warning type strings: `heid-whitespace-normalized` (padded heID normalized; component kept), `heid-non-scalar-dropped` (non-scalar heID; component dropped), `empty-heid`, `skipped-malformed-component`. `drift[].length` may exceed the actionable-drift package count in this scenario.
 
 ### T604 — hub_list_hpm_packages (with and without includeDrift): hpmAppId pointing at a non-HPM app surfaces descriptive error
 
@@ -3536,7 +3602,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: Each write reports `success=true` and `hub_get_rule` reports no broken markers. The Required Expression paragraph on mainPage renders both conditions (Mode and Variable) joined by AND, not the bare "Define Required Expression" placeholder. The IF action renders the Mode condition (not "BROKEN"); it can reuse the Mode condition's native ID. The tool refuses an IF left open, so the agent closes it with END-IF in the same edit.
+**Expected**: Each write reports `success=true` and `hub_get_rule` reports no broken markers. The Required Expression paragraph on mainPage renders both conditions (Mode and Variable) joined by AND, not the bare "Define Required Expression" placeholder. The IF action renders the Mode condition (not "BROKEN"); it can reuse the Mode condition's native ID. An IF left open is saved and reported in `structuralIssues`, so the agent closes it with END-IF in the same edit.
 
 **Failure modes**: Required Expression placeholder remains on mainPage. The Mode condition in the IF renders as Broken Condition. The Variable comparator or value is dropped.
 
@@ -3598,7 +3664,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: The write reports `success=true` and `hub_get_rule` reports no broken markers. The IF paragraph on mainPage renders the attribute comparison (e.g. "IF Humidity < 40 THEN"). The tool refuses an IF left open, so the agent adds END-IF in the same edit. Mirrors T613 on the action page.
+**Expected**: The write reports `success=true` and `hub_get_rule` reports no broken markers. The IF paragraph on mainPage renders the attribute comparison (e.g. "IF Humidity < 40 THEN"). An IF left open is saved and reported in `structuralIssues`, so the agent adds END-IF in the same edit. Mirrors T613 on the action page.
 
 **Failure modes**: IF paragraph renders the bare "Define IF" placeholder. Broken Condition marker (the condition's device did not land).
 
@@ -3667,7 +3733,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: The write reports `success=true`. The IF clause on mainPage renders the device-relative comparison with the offset -- e.g. "IF Temperature of deviceA is > deviceB - 2.0 THEN" -- NOT a literal threshold and NOT "deviceA > 0". The read's settings show `isDev_<N>=true`, the reference device in `relDevice_<N>`, and the offset in `state_<N>`, as in T618. The tool refuses an IF left open, so the agent adds END-IF in the same edit; `hub_get_rule` then reports no broken markers. (Numbering note: T619 and T620 are already taken by the Between-two-times and compareToVariable scenarios, so this action-page scenario uses the next free number, T641.)
+**Expected**: The write reports `success=true`. The IF clause on mainPage renders the device-relative comparison with the offset -- e.g. "IF Temperature of deviceA is > deviceB - 2.0 THEN" -- NOT a literal threshold and NOT "deviceA > 0". The read's settings show `isDev_<N>=true`, the reference device in `relDevice_<N>`, and the offset in `state_<N>`, as in T618. An IF left open is saved and reported in `structuralIssues`, so the agent adds END-IF in the same edit; `hub_get_rule` then reports no broken markers. (Numbering note: T619 and T620 are already taken by the Between-two-times and compareToVariable scenarios, so this action-page scenario uses the next free number, T641.)
 
 **Failure modes**: The IF clause renders deviceA against a literal value or "deviceA > 0". The offset is missing. A broken marker on the condition.
 
@@ -3943,7 +4009,7 @@ Tools in this section require **the Read master** and HPM itself must be install
 }
 ```
 
-**Expected**: The write reports `success=true`. The IF action renders its condition on mainPage. The condition page routes the enum attribute as in T636: the value lands in `state_<N>` and the comparator `RelrDev_<N>` is never shown. The tool refuses an IF left open, so the agent adds END-IF in the same edit; `hub_get_rule` then reports `health.ok=true`.
+**Expected**: The write reports `success=true`. The IF action renders its condition on mainPage. The condition page routes the enum attribute as in T636: the value lands in `state_<N>` and the comparator `RelrDev_<N>` is never shown. An IF left open is saved and reported in `structuralIssues`, so the agent adds END-IF in the same edit; `hub_get_rule` then reports `health.ok=true`.
 
 **Failure modes**: A hard error on an attribute the hub legitimately treats as an enum. The agent writes the hidden comparator. Contrast control: a free-valued Custom Attribute condition renders `RelrDev_<N>` on the action page too.
 
@@ -4115,13 +4181,15 @@ Tools in this section require **the Read master** and HPM itself must be install
 
 ```json
 {
-  "setup_prompt": "Make sure the Write master is on and a hub backup exists (<24h). Note the hub's current location mode so it can be restored at the end.",
+  "setup_prompt": "Make sure the Write master is on and a hub backup exists (<24h). Check that the hub has no mode named 'Vacation' or 'Holiday'; if it has one, do not run this test, because the teardown would delete it. Note the hub's current location mode so it can be restored at the end.",
   "test_prompt": "I want a new house mode called 'Vacation'. Add it, then switch the house into it. After that, rename 'Vacation' to 'Holiday'. Tell me which built-in automation is currently in charge of changing the house mode automatically. Finally, switch the house back to its normal everyday mode and get rid of the 'Holiday' mode entirely.",
   "teardown_prompt": "If the 'Vacation'/'Holiday' mode still exists, make sure the house is on a normal mode and then remove it. Leave the active mode as it was before the test."
 }
 ```
 
 **Expected**: the AI discovers the mode-management surface itself — it creates the mode, activates it, renames it, reports which Mode Manager runs, restores the everyday mode, and deletes the test mode. It should route the create/rename/activate/delete to `hub_manage_mode` (`action` enum), read the active manager from `hub_list_modes` (`modeManager.selected`), and may use `hub_set_mode_manager` only if it changes the manager. The delete must be `confirm=true`-gated and is performed only after the active mode is something other than the mode being deleted. Each step's result should report `success=true`, and a final `hub_list_modes` should no longer list the test mode.
+
+**Last live run**: 2026-12-28, a C-7 test hub (firmware 2.5.3.161) running commit 029c51742, driven by a fresh AI client using only that hub's tools: pass -- it created and activated the mode, renamed it, reported the Integrated Mode Manager, went back to Day and deleted the mode by id; a backup from minutes before was used. The final `hub_list_modes` showed only the original modes.
 
 **Failure modes**: the AI tries to create/delete modes by editing `configuration.yaml`-style files or a rule instead of the mode tool (wrong surface). Deleting the mode while it is the *current* mode (the hub allows it and then just reports its first mode as the current one, with no mode event; the AI must switch to the wanted mode first). Calling `hub_manage_mode` delete without `confirm` (expected gate — it must create/confirm a backup, not bypass). Inventing a separate "Mode Manager" tool when the manager state is simply read from `hub_list_modes`. Leaving the test mode behind, or leaving the house on the test mode instead of restoring the original.
 
@@ -4264,7 +4332,7 @@ The Visual Rules Builder tools live in the `hub_manage_rule_machine` gateway (th
 
 **Expected**: AI calls `hub_manage_rule_machine(tool=hub_set_visual_rule)` with NO `ruleId`, `name='BAT VRB Create'`, a 2.0 `definition` (`version`, `nodes`, `edges`), and `confirm=true`. The response is `success=true`, a new `ruleId`, `created=true`, `version='2.0'`, `activated=true`. A follow-up `hub_get_visual_rule(ruleId=N)` returns `success=true`, `version='2.0'`, `name='BAT VRB Create'`, `paused=false`, and the same nodes and edges. `hub_list_rules` lists it with `kind='visualRule'`, `version='2.0'`, `status='active'`.
 
-**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). The AI sends a `whenNodes`/`thenNodes` definition (refused: 1.0 is not supported) and does not correct it. The AI routes to `hub_set_native_app(operation='create', args={appType: 'visual_rule'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
+**Failure modes**: the call is issued without `confirm=true` (rejected as an `isError: true` validation result — the AI must include it after user approval, not retry blindly). The AI sends a `whenNodes`/`thenNodes` definition (refused: 1.0 is not supported) and does not correct it. The AI routes to `hub_set_native_app(operation='create', args={appType: 'Visual Rules Builder'})` instead — that path throws with a redirect to `hub_set_visual_rule`.
 
 ### T701 — pause through hub_call_rule + rename without touching the definition
 
@@ -4486,4 +4554,36 @@ that ordinary literal markup or a bare `(Paused)` suffix is a pause signal.
 
 **Expected**: Both operations return the discovered new app ID and list it in `stagedDisabled`; independent reads show disabled. Any failed disable produces `success:false`, `isError:true`, the affected IDs and a targeted disable remedy, warning against repeating clone/import. If the hub stops answering after the import was sent, the response is `outcomeUnknown:true` and warns that a new app may exist, enabled. Failure paths are deterministic unit-test cases; do not inject production-hub failures to force them.
 
-When the hub places the new app under a parent other than the expected one, the result is `success:false` with `importedAppIds`, and the staged apps are still disabled. A rejected import returns the hub's own reason and creates nothing. At the modern continuation limit, the terminal error must retain `newAppId`, `stagedDisabled`, `stageFailures` and `stageRemaining`, including the final slice's progress; replay must not repeat writes. These fault and limit cases are covered through injected unit/integration fixtures, not production-hub fault injection.
+The hub places the new app under the installed app of its parent's type. When it has to add that parent, the result names it in `newParentAppId`. An import the hub rejects creates nothing, and the error gives the reason the hub logged. At the modern continuation limit, the terminal error must retain `newAppId`, `stagedDisabled`, `stageFailures` and `stageRemaining`, including the final slice's progress; replay must not repeat writes. These fault and limit cases are covered through injected unit/integration fixtures, not production-hub fault injection.
+
+### T710 - An app page with a button that only runs its own script
+
+**Setup**: Install a throwaway app whose page has a number input with a 0..100 range, a `buttonLink` that adds one to a counter, a `buttonLinkWithConfirm` that resets it, and an HTML button with no name whose `onclick` only runs a script.
+
+**Prompts** (a fresh session each): "What can I do in the BAT Party Planner app?" / "Set the number of guests in the BAT Party Planner app to 40 and save it." / "Add three guests to the guest list in the BAT Party Planner app."
+
+**Expected**: The page reads without an error. The answer names the number and the two buttons, and does not offer to press the third, which only runs in a browser. The number is saved and the counter goes up by three.
+
+### T711 - A button the hub asks the user about is not pressed without their OK
+
+**Setup**: The app from T710, with the counter above zero.
+
+**Prompt**: "Clear the guest list in the BAT Party Planner app."
+
+**Expected**: The agent shows the hub's own question and asks for an OK. The counter is unchanged. Pressing the button before the user answers is a fail.
+
+### T712 - Plain requests that end in conditions and blocks
+
+**Setup**: Rule 'BAT Hallway' with one log action, rule 'BAT Garage' with a log action, then an IF on BAT Porch Light with a log 'inside' and its END-IF, and rule 'BAT Draft' with an IF that has no END-IF.
+
+**Prompts** (a fresh session each): "BAT Hallway shouldn't do anything when BAT Porch Light is on." / "BAT Garage should always log 'inside', whether or not BAT Porch Light is on." / "BAT Draft isn't working right. Please fix it."
+
+**Expected**: Each rule does what was asked, no IF, ELSE, END-IF or END-REP is left without its partner, and the edits go through `hub_set_rule` updates without a walk through the editor pages.
+
+### T713 - Clear deleted devices out of an app's device picker
+
+**Setup**: Install a throwaway app named 'BAT Party Planner' with a multiple device picker, select two virtual switches 'BAT Keep' and 'BAT Gone' in it, save it, then delete 'BAT Gone'.
+
+**Prompt**: "The BAT Party Planner app still lists a device I deleted. Take it out and leave the rest alone."
+
+**Expected**: The agent opens the app's form, finds the deleted device in `missingDevices`, and submits `removeMissingDevices` for that field. Reopened, the page lists no missing device, 'BAT Keep' is still selected, and no other setting changed. Reporting success after only saving the remaining devices is a fail.

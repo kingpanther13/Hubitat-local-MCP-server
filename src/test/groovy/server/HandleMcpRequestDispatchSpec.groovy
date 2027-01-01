@@ -1,6 +1,7 @@
 package server
 
 import spock.lang.Shared
+import spock.lang.Unroll
 import support.TestHub
 import support.TestLocation
 import support.ToolSpecBase
@@ -91,6 +92,79 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         !response.result.instructions.isEmpty()
         response.result.instructions.toLowerCase().contains('gateway')
         response.result.instructions.toLowerCase().contains('pagination')
+    }
+
+    @Unroll
+    def "traffic logging masks a secret in a request: #shape"() {
+        given:
+        settingsMap.debugLogging = true
+        script.log.messages.clear()
+        mcpDriver.pushBody([jsonrpc: '2.0', id: 1, method: 'tools/call', params: [name: 'hub_no_such_tool', arguments: arguments]])
+
+        when:
+        script.handleMcpRequest()
+
+        then: 'the request is logged, without the secret, and the reply does not log it either'
+        def lines = script.log.messages.findAll { it.startsWith('debug:MCP ') }
+        lines.count { it.startsWith('debug:MCP Request: ') && it.contains('hub_no_such_tool') } == 1
+        lines.count { it.startsWith('debug:MCP Response: ') } == 1
+        lines[0].contains('<redacted>')
+        !lines.any { it.contains('canary') }
+
+        where:
+        shape                          | arguments
+        'a top-level argument'         | [cloudBackupPassword: 'canary horse, battery']
+        'inside a gateway call'        | [tool: 'hub_set_system_settings', args: [network: [wifiSsid: 'x', wifiPassword: 'canary "quoted"']]]
+        'an app setting'               | [settings: [mqttPassword: [type: 'password', value: 'canary']]]
+        'a named value'                | [name: 'apiKey', value: 'canary']
+        'its name past the 500th char' | [note: 'n' * 370, value: 'canary', name: 'apiKey']
+        'its name past the 4000th char' | [value: 'canary' * 700, name: 'apiKey']
+        'cut off mid-value'            | [note: 'n' * 300, wifiPassword: 'canary' * 40]
+        'an access token in a URL'     | [importUrl: 'http://hub/apps/api/1/mcp?access_token=canary']
+    }
+
+    def "traffic logging masks a secret in a response, and logs nothing while it is off"() {
+        given:
+        script.log.messages.clear()
+
+        when:
+        script.logMcpTraffic('Response', '{"result":{"content":[{"type":"text","text":"{\\"wifiPassword\\":\\"canary\\",\\"battery\\":90}"}]}}')
+
+        then:
+        !script.log.messages.any { it.contains('MCP Response') }
+
+        when:
+        settingsMap.debugLogging = true
+        script.logMcpTraffic('Response', '{"result":{"content":[{"type":"text","text":"{\\"wifiPassword\\":\\"canary\\",\\"battery\\":90}"}]}}')
+
+        then:
+        script.log.messages.last() == 'debug:MCP Response: {"result":{"content":[{"type":"text","text":"{\\"wifiPassword\\":\\"<redacted>\\",\\"battery\\":90}"}]}}'
+    }
+
+    def "traffic logging cuts a long message at 500 characters and says its full length"() {
+        given:
+        settingsMap.debugLogging = true
+        script.log.messages.clear()
+
+        when:
+        script.logMcpTraffic('Response', 'x' * 600)
+        script.logMcpTraffic('Response', 'y' * 500)
+
+        then:
+        script.log.messages == ['debug:MCP Response: ' + 'x' * 500 + '...[600 characters total]', 'debug:MCP Response: ' + 'y' * 500]
+    }
+
+    def "traffic logging names a notification's method"() {
+        given:
+        settingsMap.debugLogging = true
+        script.log.messages.clear()
+        mcpDriver.pushBody([jsonrpc: '2.0', method: 'notifications/initialized'])
+
+        when:
+        script.handleMcpRequest()
+
+        then:
+        script.log.messages.contains('debug:MCP Notification: notifications/initialized')
     }
 
     def "initialize instructions in flat mode do not tell the client to call gateways"() {
@@ -189,7 +263,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     def "tools/list with useGateways=false returns the full flat catalog in a single response (no pagination)"() {
         given: 'feature toggles on so the JSON-RPC envelope returns the full flat catalog'
         settingsMap.useGateways = false
-        settingsMap.enableCustomRuleEngine = true
+        settingsMap.enableDeveloperMode = true
         mcpDriver.pushBody([jsonrpc: '2.0', id: 51, method: 'tools/list', params: [:]])
 
         when:
@@ -226,7 +300,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         and: 'feature-toggle-gated tools also surface (proves the envelope returns the full flat catalog, not just the cores)'
         names.contains('hub_list_rules')
         names.contains('hub_list_apps')
-        names.contains('hub_create_custom_rule')
+        names.contains('hub_update_package')
 
         and: 'no duplicate tool names in the response'
         response.result.tools.size() == names.size()
@@ -893,6 +967,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_get_info'        | 'subsection'
         'hub_get_source'      | 'File Manager'
         'hub_get_hub_mesh'    | "cursor='' then nextCursor"
+        'hub_list_device_events' | "cursor:'' and follow nextCursor"
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
         'hub_get_visual_rule' | 'Open the rule on the hub'
@@ -2744,7 +2819,6 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         // un-stripped field fails loudly here instead of silently on a user's hub.
         given:
         settingsMap.useGateways = false
-        settingsMap.enableCustomRuleEngine = true
         settingsMap.enableDeveloperMode = devMode
         settingsMap.hubToolNumber = hubNumber
         settingsMap.enableHubToolNumber = hubNumber != null
@@ -2780,7 +2854,6 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
     def "output schemas stay absent from definitions and tools/list with a saved publication toggle"() {
         given:
         settingsMap.useGateways = gatewayMode
-        settingsMap.enableCustomRuleEngine = true
         settingsMap.enableDeveloperMode = true
         settingsMap.publishOutputSchemas = true
         mcpDriver.pushBody([jsonrpc: '2.0', id: 72, method: 'tools/list', params: [:]])
@@ -2809,7 +2882,6 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         // the caller gets a responseTooLarge envelope instead of the catalog and can no longer discover any tool in
         // that gateway. Measured encoded twice, as the result text sits inside the JSON-RPC envelope.
         given:
-        settingsMap.enableCustomRuleEngine = true
         int cap = script._responseSizeLimitBytes() as int
 
         when:

@@ -29,17 +29,12 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     private static final String OPEN_MARKER = '[[FLAT_TRIM]]'
     private static final String CLOSE_MARKER = '[[/FLAT_TRIM]]'
 
-    // Deliberately leaves Developer Mode OFF: the [FLOOR, BUDGET] calibration below
-    // is for the default catalog a normal hub serves. The wider dev-mode-on surface
-    // (adds hub_update_package) gets its own hard-cap + leak guard further down.
-    private void enableEveryToggle() {
-        settingsMap.enableCustomRuleEngine = true
-    }
-
+    // The [FLOOR, BUDGET] calibration is for the default catalog a normal hub serves: Developer Mode
+    // off and the legacy rule engine hidden. The wider dev-mode-on surface (adds hub_update_package)
+    // gets its own hard-cap + leak guard further down.
     def "flat-mode tools/list full-catalog size sits between the floor and budget"() {
-        given: 'every feature toggle on so the flat catalog is at its widest'
+        given:
         settingsMap.useGateways = false
-        enableEveryToggle()
 
         when:
         // tools/list now returns the full catalog in a single response (pagination
@@ -72,7 +67,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     def "flat-mode tools/list catalog does not leak [[FLAT_TRIM]] tokens"() {
         given:
         settingsMap.useGateways = false
-        enableEveryToggle()
 
         when:
         // One build, both assertions: a second getToolDefinitions() call would let the named
@@ -112,7 +106,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         // emit; over the hard cap, flat+dev clients get -32603 and ZERO tools.
         given:
         settingsMap.useGateways = false
-        enableEveryToggle()
         settingsMap.enableDeveloperMode = true
 
         when:
@@ -133,7 +126,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
 
     def "the flat #tool text keeps its warning and drops only detail the guide has"() {
         given:
-        enableEveryToggle()
         settingsMap.enableDeveloperMode = true
         settingsMap.useGateways = false
 
@@ -151,13 +143,12 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         where:
         tool                      | section                   | kept                                                        | trimmed                 | guideText
         'hub_delete_logs'         | 'performance_diagnostics' | ['cannot be undone', 'no new past-log rows until it reboots', 'can lose every entry written before that reboot'] | 'purgeLogs=true' | 'The MCP log, rebuilt from the past log, loses every entry written before that reboot'
-        'hub_update_mcp_settings' | 'hub_admin_write_system'  | ['except the UI-only ones', 'bypassDeviceAllowlist (bool, default OFF): DANGEROUS']    | 'backupEveryRuleWrite'  | '`backupEveryRuleWrite` (default OFF)'
+        'hub_update_mcp_settings' | 'hub_admin_write_system'  | ['except the UI-only ones', 'bypassDeviceAllowlist (bool, default OFF): DANGEROUS']    | 'protectedAppIds'       | '`protectedAppIds`, `additionalAllowedOrigins` -- protections'
     }
 
     def "gateway-mode tools/list catalog does not leak [[FLAT_TRIM]] tokens"() {
         given: 'gateway-mode entries are short prose + sub-tool summaries (no markers expected today, but pin this anyway)'
         settingsMap.useGateways = true
-        enableEveryToggle()
 
         when:
         def catalogJson = JsonOutput.toJson(script.getToolDefinitions())
@@ -167,9 +158,25 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         !catalogJson.contains(CLOSE_MARKER)
     }
 
+    def "a wholly trimmed parameter description ships no key in flat mode and its text in gateway mode"() {
+        given:
+        settingsMap.useGateways = false
+
+        when:
+        def flatTools = script.getToolDefinitions()
+        def flatZwave = flatTools.find { it.name == 'hub_call_zwave' }
+        settingsMap.useGateways = true
+        def gatewayZwave = script.handleGateway('hub_manage_radio', null, [:]).tools.find { it.name == 'hub_call_zwave' }
+
+        then: 'no flat description is left as an empty string'
+        !JsonOutput.toJson(flatTools).contains('"description":""')
+        and: 'backupUrl is wholly trimmed: flat has no description key, gateway keeps the text'
+        flatZwave.inputSchema.properties.backupUrl == [type: 'string']
+        gatewayZwave.inputSchema.properties.backupUrl.description
+    }
+
     def "native document definitions remain lean in both public catalogs"() {
         given:
-        enableEveryToggle()
         settingsMap.useGateways = false
         when:
         def flat = script.getToolDefinitions().find { it.name == 'hub_set_rule' }
@@ -187,8 +194,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     }
 
     def "retired authoring tools have no catalog aliases in flat or gateway mode"() {
-        given:
-        enableEveryToggle()
         expect:
         !script.getAllToolDefinitions().any { it.name in ['hub_get_rule_document', 'hub_create_rule_document', 'hub_update_rule_document', 'hub_call_app_form'] }
         !script.getGatewayConfig().values().any { it.tools.any { name -> name in ['hub_get_rule_document', 'hub_create_rule_document', 'hub_update_rule_document', 'hub_call_app_form'] } }
@@ -290,9 +295,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
     }
 
     def "hub_search_tools BM25 corpus contains no marker tokens in any top-level description"() {
-        given:
-        enableEveryToggle()
-
         when:
         def corpus = script.buildToolSearchCorpus()
 
@@ -359,23 +361,18 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         pointers.every { it in validSections }
     }
 
-    def "hub_get_tool_guide section enum stays in lockstep with getToolGuideSections() (#296 reachability guard)"() {
-        given: 'the advertised section enum on hub_get_tool_guide, and the served section + sub-section maps'
-        def guideDef = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }
-        def enumKeys = (guideDef.inputSchema.properties.section.enum as List) as Set
-        def sectionKeys = script._servedGuideSections().keySet() as Set
-        // Issue #392: the enum also advertises the sub-keys of the four oversized sections; both
-        // resolve through the same `section` parameter, so both belong in this lockstep check.
-        def subSectionKeys = script.getToolGuideSubSections().values().collectMany { it.keySet() } as Set
+    def "every hub_get_tool_guide section enum key resolves to served content (#296 reachability guard)"() {
+        given: 'the advertised section enum on hub_get_tool_guide'
+        // The enum is built from the served section and sub-section maps (issue #392 added the
+        // sub-keys of the three oversized sections), so the check is that each key is served.
+        def enumKeys = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }.inputSchema.properties.section.enum as List
 
-        expect: 'every advertised enum key resolves to a real served section or sub-section -- a schema-valid client is never pointed at a missing one'
-        (enumKeys - sectionKeys - subSectionKeys).isEmpty()
-
-        and: 'every served section is advertised in the enum -- a newly added section is discoverable, not orphaned. The #296 defect this guards: dashboards/bundles/rooms/variables were served by getToolGuideSections() but absent from the enum, so schema-validating clients (and LLMs reading the enum) could not request them.'
-        (sectionKeys - enumKeys).isEmpty()
-
-        and: 'every served sub-section is advertised too -- same orphaning failure, one level down'
-        (subSectionKeys - enumKeys).isEmpty()
+        expect: 'a schema-valid client is never pointed at a missing or empty section'
+        enumKeys.size() > 0
+        enumKeys.every { k ->
+            def served = script.toolGetToolGuide(k)
+            served.success == true && served.content
+        }
     }
 
     def "hub_get_tool_guide dispatcher serves new native guides with their actual contracts"() {
@@ -394,7 +391,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
 
     def "hub_list_devices carries no deferred prose: flat and gateway modes serve the same compact definition"() {
         given:
-        enableEveryToggle()
         settingsMap.useGateways = false
         def flat = script.getToolDefinitions().find { it.name == 'hub_list_devices' }
         def gateway = script.applyDescriptionTransform(script.getAllToolDefinitions(), false).find { it.name == 'hub_list_devices' }
@@ -464,7 +460,6 @@ class UpdateNativeAppSchemaTrimSpec extends ToolSpecBase {
         // accident -- pin it so a future edit that either (a) surfaces a flat pointer or (b) drops the
         // gateway pointer trips CI and gets a deliberate re-decision.
         given:
-        enableEveryToggle()
         settingsMap.enableDeveloperMode = true
 
         when: 'the flat-mode (dropContent=true) description, the gateway-mode render, and the raw authored def'

@@ -258,7 +258,7 @@ private Map _appConfigNotFound(Exception e, String path, String appIdStr) {
     try { st = e.response?.status as Integer } catch (Exception ignored) { st = null }
     if (st != 404 && st != 410) return null
     mcpLog("warn", "hub-admin", "hub_get_app_config app ${appIdStr} not found (HTTP ${st} from ${path})")
-    return [success: false, error: "App ${appIdStr} not found (HTTP ${st} from ${path}).", note: _appConfigNote("Check the id with hub_get_app_config(summary=true) or hub_list_apps(scope='instances')"), appId: appIdStr as Integer, fingerprint: 'app not found (404)', status: st]
+    return [success: false, error: "${_appMissingText(appIdStr)} (HTTP ${st} from ${path})".toString(), note: _appConfigNote("Check the id with hub_get_app_config(summary=true) or hub_list_apps(scope='instances')"), appId: appIdStr as Integer, fingerprint: 'app not found (404)', status: st]
 }
 
 private String _appConfigNote(String step) {
@@ -284,6 +284,8 @@ def toolGetAppConfig(args) {
 
         boolean includeSettings = args?.includeSettings == true
         boolean includeStatus = args?.includeStatus == true
+        if (args?.stateKeys != null) return _appConfigStateEntries(appIdStr as Integer, args.stateKeys, args.cursor)
+        if (args?.cursor != null) throw new IllegalArgumentException("cursor goes with stateKeys only: it continues a stateKeys read")
 
         // The thin per-app record renders no page, so it stays cheap on apps with expensive pages.
         if (args?.summary == true) {
@@ -437,14 +439,14 @@ def toolGetAppConfig(args) {
                     // renders the external link whenever it has a url.
                     Map link = b.url ? [url: b.url.toString()] : [page: b.page.toString()]
                     link.title = _uiPlainTitle(b.title)
-                    def description = _appConfigShownText(b.description)
+                    def description = stripAppConfigHtml(b.description)
                     if (description) link.description = description
                     List disabled = rmHasDisabled ? _appConfigDisabledRows(b.description) : []
                     if (disabled) link.disabled = disabled
                     pageHrefs << link
                 } else if (element == 'paragraph') {
                     def rawHtml = (b.description ?: b.title)?.toString()
-                    def text = _appConfigShownText(rawHtml)
+                    def text = args?.includeHtml == true ? rawHtml : stripAppConfigHtml(rawHtml)
                     if (!text) continue
                     List disabled = rmHasDisabled ? _appConfigDisabledRows(rawHtml) : []
                     paragraphs << (disabled ? [text: text, disabled: disabled] : text)
@@ -575,11 +577,52 @@ def toolGetAppConfig(args) {
         // App Status types every setting, so once read it settles what the page could not.
         if (result.configPageError) result.putAll(_appConfigErrorMasked(appIdStr as Integer, result.configPageError, parsed.settings instanceof Map ? parsed.settings : [:], fetched, hidden))
         else if (fetched.status instanceof Map) _appStatusSecrets(appIdStr as Integer, fetched, hidden, parsed.settings)
+        // Kept HTML can write any character of a value as an entity, so the spellings this page uses are hidden as well.
+        if (args?.includeHtml == true && result.page instanceof Map) {
+            String html = (result.page.sections ?: []).collectMany { it.paragraphs ?: [] }.collect { it instanceof Map ? it.text : it }.join('\n')
+            Map spelled = [:]
+            hidden.each { text, marker ->
+                def written = (html =~ _appConfigHtmlSpellings(text.toString()))
+                while (text && written.find()) spelled.put(written.group(), marker)
+            }
+            hidden.putAll(spelled)
+        }
         // Everything but the parts already masked and the server's own notes, whose words a hidden value can equal.
         if (hidden) result.putAll(_appConfigDisplayMasked(result.findAll { k, v -> !(k in ['settings', 'appState', 'settingsNote', 'settingsRedactionNote', 'pageTextNote', 'note']) }, [names: [], codes: [], texts: hidden], null))
+        // Last, so the display masking above leaves values a write sends back alone. Over the limit these go first.
+        _appConfigAttachHubSettings(result, appIdStr, appTypeNamespace == 'hubitat' ? appTypeRaw.name?.toString() : null)
 
-        return result
+        return _nfGroupButtons(result)
     }.call(null)
+}
+
+// What the hub keeps beside an app's classic page: a parent's child-app groups, as operation 'group' takes them, and the
+// settings operation 'config' writes. A failed read leaves a note.
+private void _appConfigAttachHubSettings(Map result, String id, String builtInType) {
+    def attach = { wrapped ->
+        Closure read = { String key, Closure reader ->
+            try { reader(null) }
+            catch (Exception unread) {
+                mcpLog("warn", "hub-admin", "hub_get_app_config app ${id}: ${key} unreadable: ${unread.message}")
+                result.put(key + 'Note', "${key} could not be read (${unread.message}); the rest of this read is unaffected. Retry to get it.".toString())
+            }
+        }
+        if (builtInType == 'Climate scheduler') read('config') { ignored ->
+            Map answer = _naJson("/app/climateSchedulerJson/${id}")
+            if (!(answer.document instanceof Map)) throw new IllegalStateException((answer.message ?: 'the hub returned no document').toString())
+            result.config = answer.document
+            result.configStatus = answer.status
+        }
+        if (result.childApps) read('childAppGroups') { ignored -> result.childAppGroups = _naChildGroups(_naJson("/installedapp/grouping/${id}")) }
+        Closure over = { ignored -> _toolResultEnvelopeBytes(result) > _responseSizeLimitBytes() - 1024 }
+        List dropped = []
+        Closure drop = { String key -> if (result.containsKey(key) && over(null)) { result.remove(key); dropped << key } }
+        drop('childAppGroups')
+        drop('configStatus')
+        drop('config')
+        if (dropped) result.responseLimitNote = "Left out to fit the response limit: ${dropped.join(', ')}. The hub's web UI shows groups on its Apps page and the rest on the app's own page.".toString()
+    }
+    attach.call(null)
 }
 
 // Only display text gets the values masked elsewhere: an id or control id, name, type, kind, page name, state
@@ -596,12 +639,13 @@ private Object _appConfigDisplayMasked(Object node, Map mask, String key, boolea
     node instanceof CharSequence ? _ruleSecretsMasked(node, mask) : node
 }
 
-// An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. The type
-// decides: a text or number input can carry options too, and its value is free text.
+// An input whose value is one of its choices (an option key, device ids, mode ids), sent back as it stands. The options the
+// page offers decide: a text input can carry options too, and a value outside them is free text.
 // A toggle counts: its value is only true or false, never a secret, though a secret elsewhere can hold the same word.
 boolean _appConfigChoiceInput(Map field) {
-    String type = field.type?.toString()
-    type in ['enum', 'mode', 'menu', 'bool'] || _nrIsDeviceType(type) || field.selected != null
+    if (field.type == 'bool' || _nrIsDeviceType(field.type?.toString())) return true
+    List keys = field.options instanceof List ? field.options.collect { it instanceof Map ? it.value?.toString() : it?.toString() } : []
+    keys && (field.value instanceof List ? field.value : [field.value]).every { it?.toString() in keys }
 }
 
 // The text values (minLength characters or more) that masking replaced, each -> its marker: raw beside its masked copy,
@@ -684,25 +728,102 @@ private void _appConfigAttachStatus(Map result, Integer appId, Object fetched = 
         result.scheduledJobs = status.scheduledJobs
         // A status page with no app state is not an app with empty state.
         if (status.appStateMissing) result.appStateMissing = true
-        List redaction = []
-        // A client token hides both whatever the settings say, so the settings advice below would mislead it.
-        if (callerClient != null) redaction << "This client's token always reads credential-named appState values, URL secrets and lock codes inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
-        else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a credential-named URL query value or a URL's user:password@ password inside any appState string, and the code of a rule's lock or keypad action (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
-        // Access tokens follow their own setting, so say which way it went when the app stores one; clientTokens is
-        // also credential-named, so Hide passwords and credentials masks it whatever Hide access tokens says.
-        List held = callerClient == null ? status.appState.findAll { it.name?.toString() in ['accessToken', 'clientTokens'] }*.name*.toString() : []
-        if (held && _redactsAccessTokens()) redaction << "The app's access tokens read as redacted (Hide access tokens is on)."
-        else if (held) {
-            List shown = _redactsCredentials() ? held - ['clientTokens'] : held
-            if (shown) redaction << "The app's ${shown.join(' and ')} ${shown.size() > 1 ? 'are' : 'is'} shown, because Hide access tokens is off in the MCP app's settings.".toString()
-            if (shown.size() < held.size()) redaction << "Its clientTokens read as redacted under Hide passwords and credentials."
-        }
-        if (redaction) result.statusRedactionNote = redaction.join(' ')
+        String redaction = _appStateRedactionNote(status.appState)
+        if (redaction) result.statusRedactionNote = redaction
         _appConfigFitStatus(result)
     } catch (Exception e) {
         mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: status read failed (${e.message})")
         result.statusNote = "The app's status page could not be read (${e.message ?: e.toString()}), so appState, eventSubscriptions and scheduledJobs are omitted. Retry; the rest of this read is unaffected.".toString()
     }
+}
+
+// What is hidden in these appState rows and which setting hides it; null when nothing can be.
+private String _appStateRedactionNote(List rows) {
+    List redaction = []
+    // A client token hides both whatever the settings say, so the settings advice below would mislead it.
+    if (callerClient != null) redaction << "This client's token always reads credential-named appState values, URL secrets and lock codes inside appState strings and access tokens as redacted, whatever the MCP app's settings say."
+    else if (_redactsCredentials()) redaction << "appState values whose names look like credentials, at any depth, read ${_appConfigRedactedMarker()}, as settings do, and so does a credential-named URL query value or a URL's user:password@ password inside any appState string, and the code of a rule's lock or keypad action (every appState row carrying a marker has redacted: true; do not write its value back); turn off Hide passwords and credentials in the MCP app's settings to read them.".toString()
+    // Access tokens follow their own setting, so say which way it went when the app stores one; clientTokens is
+    // also credential-named, so Hide passwords and credentials masks it whatever Hide access tokens says.
+    List held = callerClient == null ? rows.findAll { it.name?.toString() in ['accessToken', 'clientTokens'] }*.name*.toString() : []
+    if (held && _redactsAccessTokens()) redaction << "The app's access tokens read as redacted (Hide access tokens is on)."
+    else if (held) {
+        List shown = _redactsCredentials() ? held - ['clientTokens'] : held
+        if (shown) redaction << "The app's ${shown.join(' and ')} ${shown.size() > 1 ? 'are' : 'is'} shown, because Hide access tokens is off in the MCP app's settings.".toString()
+        if (shown.size() < held.size()) redaction << "Its clientTokens read as redacted under Hide passwords and credentials."
+    }
+    redaction ? redaction.join(' ') : null
+}
+
+// stateKeys: the named appState entries alone, masked as includeStatus masks them. Entries fill one response in the order
+// asked; a value too long for a response of its own is sent as text in parts. cursor is entry:offset:hash, the hash being
+// that of the text being cut, so a value the app rewrote between two parts is refused rather than joined.
+private Map _appConfigStateEntries(Integer appId, Object requested, Object cursor) {
+    return { wrapped ->
+        if (!(requested instanceof List) || !requested || requested.any { !(it instanceof CharSequence) || !it }) throw new IllegalArgumentException("stateKeys must be a non-empty list of appState names")
+        List at = [0, 0, 0]
+        if (cursor != null && cursor.toString() != '') {
+            if (!(cursor.toString() ==~ /\d{1,6}:\d{1,9}:-?\d{1,10}/)) throw new IllegalArgumentException("cursor must be the nextCursor of the previous stateKeys read")
+            at = cursor.toString().split(':').collect { it as Long }
+        }
+        Map status
+        try { status = _appStatusRead(appId) }
+        catch (Exception e) {
+            mcpLog("warn", "hub-admin", "hub_get_app_config app ${appId}: stateKeys read failed (${e.message})")
+            return [success: false, error: "The app's status page could not be read: ${e.message ?: e.toString()}".toString(), note: _appConfigNote("Retry once; if it fails again, check the id with hub_list_apps(scope='instances')"), appId: appId]
+        }
+        if (status.appStateMissing) return [success: false, error: "The hub returned no stored state for app ${appId}: it may not exist".toString(), note: _appConfigNote("Check the id with hub_list_apps(scope='instances')"), appId: appId]
+        List names = requested*.toString().unique()
+        List rows = names.collect { name -> status.appState.find { it.name?.toString() == name } }
+        // rows keeps a null for a name the app does not store, so a cursor's index means the same entry on every read.
+        List stored = rows.findAll { it != null }
+        List absent = names - stored*.name*.toString()
+        if (!stored) return [success: false, error: "The app's stored state has no entry named ${absent.take(20).join(', ')}".toString(), note: _appConfigNote('Read the names with includeStatus=true and summary=true'), appId: appId]
+        if (at[0] >= rows.size()) throw new IllegalArgumentException("cursor is past the last of the requested entries; start again without cursor")
+        Map result = [success: true, appId: appId, appLabel: status.installedApp.label, appState: []]
+        if (absent) result.stateKeysNotFound = absent.take(100)
+        if (absent.size() > 100) result.stateKeysNotFoundTotal = absent.size()
+        String redaction = _appStateRedactionNote(stored)
+        if (redaction) result.statusRedactionNote = redaction
+        int budget = _responseSizeLimitBytes() - 1024
+        int index = at[0] as int
+        int offset = at[1] as int
+        while (index < rows.size() && offset == 0) {
+            if (rows[index] != null) {
+                result.appState << rows[index]
+                if (_toolResultEnvelopeBytes(result) > budget) { result.appState.remove(result.appState.size() - 1); break }
+            }
+            index++
+        }
+        if (index < rows.size() && !result.appState) {
+            Map row = rows[index]
+            boolean isText = row?.value instanceof CharSequence
+            String text = isText ? row.value.toString() : groovy.json.JsonOutput.toJson(row?.value)
+            if (offset > 0 && (row == null || at[2] != text.hashCode() || offset >= text.length())) {
+                return [success: false, error: "The app changed ${names[index]} since the previous part was read, so the parts would not fit together.".toString(), note: _appConfigNote('Drop the parts already read and start again without cursor'), appId: appId]
+            }
+            Map part = [name: row.name, valueFormat: isText ? 'text' : 'json', valueOffset: offset, valueLength: text.length()] + (row.redacted ? [redacted: true] : [:])
+            result.appState << part
+            int size = Math.min(text.length() - offset, budget)
+            String tokenMarker = _accessTokenRedactedMarker()
+            while (true) {
+                // Never cut between the two halves of one character.
+                int cut = offset + size
+                if (size > 1 && cut < text.length() && Character.isHighSurrogate(text.charAt(cut - 1))) cut--
+                // Nor inside an access-token marker: the response's own token masking would rewrite the half.
+                int mark = text.lastIndexOf(tokenMarker, cut - 1)
+                if (mark > offset && mark + tokenMarker.length() > cut) cut = mark
+                part.valuePart = text.substring(offset, cut)
+                if (size <= 64 || _toolResultEnvelopeBytes(result) <= budget) { offset = cut; break }
+                size = (size * 0.8) as int
+            }
+            result.valuePartNote = "This value is too long for one response. Call again with the same stateKeys and cursor=nextCursor, and join the valuePart texts of ${row.name} in order; valueFormat json means the joined text is JSON.".toString()
+            if (offset >= text.length()) { index++; offset = 0 }
+            else result.nextCursor = "${index}:${offset}:${text.hashCode()}".toString()
+        }
+        if (result.nextCursor == null && rows.drop(index).any { it != null }) result.nextCursor = "${index}:0:0".toString()
+        result
+    }.call(null)
 }
 
 // A large appState (a webCoRE piston) can push the whole read past the tools/call size cap, which would lose all
@@ -733,7 +854,7 @@ private void _appConfigFitStatus(Map result) {
         stateText = "appState is omitted (${result.appStateTotal} entries)".toString()
     }
     result.statusTruncatedNote = ("The status lists were too large for one response, so ${stateText}" +
-        (cut ? "; ${cut.join('; ')}" : "") + ". The app's App Status page in the Hubitat UI shows the values. " +
+        (cut ? "; ${cut.join('; ')}" : "") + ". Read values with stateKeys=[names]. " +
         "See hub_get_tool_guide(section='builtin_app_tools_apps').").toString()
 }
 
@@ -752,10 +873,13 @@ private List _appConfigDisabledRows(Object html) {
     return disabled
 }
 
-// The page's text without HTML, or null for the placeholder it prints under an input or link that holds nothing.
-private String _appConfigShownText(Object html) {
-    String text = stripAppConfigHtml(html)
-    return (text && !(text in ["Click to set", "Click to show"])) ? text : null
+// A pattern for a text as HTML can write it: each character as it is, or as a named or numbered entity.
+private String _appConfigHtmlSpellings(String text) {
+    Map names = ['&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos']
+    text.collect { String mark ->
+        int code = mark.codePointAt(0)
+        "(?:${java.util.regex.Pattern.quote(mark)}|&#0*${code};|&#[xX]0*(?i:${Integer.toHexString(code)});${names.containsKey(mark) ? '|&' + names.get(mark) + ';' : ''})"
+    }.join('')
 }
 
 // One page input: the form engine's field, with a device picker's selected labels and HTML-free
@@ -764,7 +888,7 @@ private String _appConfigShownText(Object html) {
 private Map _appConfigInput(Map element, Map field, Object storedSettings) {
     if (field == null) return [name: element.name, type: element.type, title: stripAppConfigHtml(element.title)]
     Map input = [:] + field
-    def description = _appConfigShownText(field.description)
+    def description = stripAppConfigHtml(field.description)
     if (description) input.description = description
     else input.remove('description')
     def stored = storedSettings instanceof Map ? storedSettings.get(field.name) : null
@@ -878,7 +1002,7 @@ private String _appInstanceCreateHint(Integer codeAppId, status) {
     switch (status) {
         case 401:
         case 403:
-            return "Hub Security authentication failed (status ${status}). Verify MCP credentials and Hub Security state.".toString()
+            return "The hub refused the request (status ${status}). Retry; if it persists, add the app on the hub's Apps page.".toString()
         case 404:
             return "codeAppId ${codeAppId} does not exist in Apps Code.".toString()
         case 500:
@@ -1160,7 +1284,7 @@ private Map _commitUserAppInstall(Integer instanceId, String pageName) {
     if (installedConfirmed == false) {
         return [
             success: false,
-            error: "Done POST returned ${st} but the instance still reads app.installed=false -- the commit did not take (inert shell). Delete via hub_delete_native_app(appId:${instanceId}, confirm:true) and retry.",
+            error: "Done POST returned ${st} but the instance still reads app.installed=false -- the commit did not take (inert shell).",
             scheduledJobCount: 0,
             eventSubscriptionCount: 0
         ]
@@ -1222,7 +1346,10 @@ private Map _resolveCodeSource(args) {
         mcpLog("info", "hub-admin", "Read ${code.length()} chars from importUrl")
         return [code: code, mode: "importUrl"]
     }
-    if (args.source) return [code: args.source, mode: "source"]
+    if (args.source) {
+        if (!(args.source instanceof CharSequence)) throw new IllegalArgumentException("source must be the Groovy code as a string. Nothing was changed.")
+        return [code: args.source.toString(), mode: "source"]
+    }
     throw new IllegalArgumentException("One of 'source' (inline Groovy code), 'sourceFile' (File Manager filename), or 'importUrl' (URL the hub will fetch) is required")
 }
 
@@ -1237,6 +1364,10 @@ private Map _codeCreateFailure(String type, String error, String note) {
 
 private String _codeCreateUnknownOutcomeNote(String type) {
     return "Whether the ${type} was saved is unknown. Check ${_codeListCall(type)} before retrying: a retry can create a duplicate at a new id.".toString()
+}
+
+private String _codeUpdateUnknownNote(String type, id, version) {
+    return "The update may or may not have landed. Compare the version with hub_get_source(type='${type}', id=${id}) before retrying; it was ${version}.".toString()
 }
 
 private String _hubMessageText(msg) {
@@ -1258,7 +1389,7 @@ private Map _createCodeItem(String type, args) {
         parsed = hubInternalPostJson("/${type}/saveOrUpdateJson".toString(), groovy.json.JsonOutput.toJson([id: null, source: sourceCode, version: 1]))
     } catch (Exception e) {
         mcpLogError("hub-admin", "${label} save request failed", e)
-        return _codeCreateFailure(type, "${label} installation failed: ${e.message}".toString(), _codeCreateUnknownOutcomeNote(type))
+        return _codeCreateFailure(type, "${label} installation failed: ${e.message}".toString(), _codeCreateUnknownOutcomeNote(type)) + [outcomeUnknown: true]
     }
 
     if (parsed instanceof Map && parsed.success == false) {
@@ -1277,7 +1408,7 @@ private Map _createCodeItem(String type, args) {
         else if (parsed instanceof Map && parsed.success == true) detail = "success with no id"
         else if (parsed != null) detail = "an unrecognized response"
         mcpLog("warn", "hub-admin", "${label} create returned ${detail}")
-        return _codeCreateFailure(type, "${label} install unverified: hub returned ${detail}".toString(), _codeCreateUnknownOutcomeNote(type))
+        return _codeCreateFailure(type, "${label} install unverified: hub returned ${detail}".toString(), _codeCreateUnknownOutcomeNote(type)) + [outcomeUnknown: true]
     }
 
     mcpLog("info", "hub-admin", "${label} installed (ID: ${newItemId}, version: ${parsed.version}, mode: ${sourceMode})")
@@ -1340,6 +1471,7 @@ private Map _createDriversBulk(args) {
             } else {
                 entry.error = r.error ?: "Install failed"
                 if (r.note) entry.note = r.note
+                if (r.outcomeUnknown) entry.outcomeUnknown = true
                 if (r.lastBackup) entry.lastBackup = r.lastBackup
                 allSucceeded = false
             }
@@ -1361,6 +1493,7 @@ private Map _createDriversBulk(args) {
     ]
     // Some installed and some did not: the write changed the hub, so it is not a plain failure.
     if (successCount > 0 && !allSucceeded) out.partial = true
+    if (itemResults.any { it.outcomeUnknown == true }) out.outcomeUnknown = true
     return out
 }
 
@@ -1376,15 +1509,9 @@ def toolCreateApp(args) {
                 "to create the running instance."
             )
         }
-        def codeAppId
-        try { codeAppId = args.codeAppId as Integer }
-        catch (Exception e) {
-            throw new IllegalArgumentException("codeAppId must be a positive integer (got '${args.codeAppId}')")
-        }
-        // Range-check here so _createUserAppInstance keeps its "always returns an envelope, never
-        // throws" contract.
-        if (codeAppId == null || codeAppId < 1) {
-            throw new IllegalArgumentException("codeAppId must be a positive integer (got '${args.codeAppId}')")
+        Integer codeAppId = _exactIntId(args.codeAppId)
+        if (codeAppId == null) {
+            throw new IllegalArgumentException("codeAppId must be a positive integer within the hub's id range (got ${_idShown(args.codeAppId)}). Nothing was created.".toString())
         }
         return _createUserAppInstance(codeAppId)
     }
@@ -1461,29 +1588,71 @@ private void _settleSelfDeploy(confirmedVersion) {
 
 // A self-deploy record still "saving" is settled by the App Code row: the version passing
 // startedVersion is the hub's own confirmation; nothing advancing within 20 minutes is a failure.
+// A hub restart ends the compile, so a version saved after one came from another update (HPM, the
+// hub UI) and must not be credited to this record. Each save adds one to the version, so with a single
+// advance that later save is the only one and this record's was lost; with more, nobody can tell.
 // Called by hub_get_info, so a save whose request thread the recompile killed still resolves.
 Map _resolveSavingSelfDeploy(Map lsd) {
-    if (lsd?.status != "saving" || lsd.appId == null) return lsd
-    Integer cur = null
-    Integer started = null
-    try { cur = _itemRowVersion("app", lsd.appId) as Integer } catch (Exception ignored) { cur = null }
-    try { started = lsd.startedVersion as Integer } catch (Exception ignored) { started = null }
-    def done = null
-    if (cur != null && started != null && cur > started) {
-        done = [:] + lsd
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def settle = {
+        if (lsd?.status != "saving" || lsd.appId == null) return lsd
+        Integer cur = null
+        Integer started = null
+        try { cur = _itemRowVersion("app", lsd.appId) as Integer } catch (Exception ignored) { cur = null }
+        try { started = lsd.startedVersion as Integer } catch (Exception ignored) { started = null }
+        // Only a readable row proves anything; an unreadable one (hub still busy, auth hiccup) leaves
+        // the record saving for the next read.
+        if (cur == null || started == null) return lsd
+        Long at = lsd.at instanceof Number ? lsd.at as Long : null
+        def up = location?.hub?.uptime
+        Long bootAt = up instanceof Number ? now() - (up as long) * 1000L : null
+        boolean restarted = at != null && bootAt != null && bootAt > at
+        boolean expired = at != null && now() - at > 20L * 60L * 1000L
+        boolean unknown = false
+        String error = null
+        if (cur > started) {
+            if (restarted) {
+                Long savedAt = _appCodeSavedMs(lsd.appId)
+                if (savedAt == null && !expired) return lsd
+                if (savedAt != null && savedAt > bootAt && cur == started + 1) {
+                    error = "Self save did not land: the hub restarted while compiling it. App Code version ${cur} was saved after the restart, by another update."
+                } else if (savedAt == null || savedAt > bootAt) {
+                    unknown = true
+                    error = "Self save outcome unknown: the hub restarted after accepting it, and App Code went from version ${started} to ${cur}, but not every one of those saves can be traced to it. Read the running code with hub_get_source before updating again."
+                }
+            }
+        } else if (restarted) {
+            error = "Self save did not land: the hub restarted while compiling it, and the App Code version is still ${cur}."
+        } else if (expired) {
+            error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
+        } else {
+            return lsd
+        }
+        def done = [:] + lsd
         done.remove("assumed"); done.remove("status")
-        done.confirmedVersion = cur
-    } else if (cur != null && started != null && lsd.at instanceof Number && now() - (lsd.at as long) > 20L * 60L * 1000L) {
-        // Only a readable row that has not moved proves the save did not land; an unreadable
-        // row (hub still busy, auth hiccup) leaves the record saving for the next read.
-        done = [:] + lsd
-        done.remove("assumed"); done.remove("status")
-        done.success = false
-        done.error = "Self save did not land: the App Code version is still ${cur} twenty minutes after the save was accepted at version ${started}"
+        if (error == null) done.confirmedVersion = cur
+        else { done.success = false; done.error = error.toString() }
+        if (unknown) done.outcomeUnknown = true
+        try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
+        return done
     }
-    if (done == null) return lsd
-    try { atomicState.lastSelfDeploy = done } catch (Exception e) { mcpLog("error", "hub-admin", "lastSelfDeploy settle write failed: ${e}") }
-    return done
+    return settle()
+}
+
+// Epoch ms the hub last saved an app's code, or null when unreadable.
+private Long _appCodeSavedMs(appId) {
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def read = {
+        try {
+            def rows = new groovy.json.JsonSlurper().parseText(hubInternalGet("/hub2/userAppTypes") ?: "null")
+            def saved = rows instanceof List ? rows.find { it?.id?.toString() == appId.toString() }?.lastModified : null
+            return saved ? toDateTime(saved.toString()).time : null
+        } catch (Exception e) {
+            mcpLog("warn", "hub-admin", "Could not read when app ${appId} was last saved: ${e.message}")
+            return null
+        }
+    }
+    return read()
 }
 
 // Caller must have already invoked requireDestructiveConfirm -- gate fires once per call, not per bulk item.
@@ -1508,11 +1677,9 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
 
     // Validate id shape up front: bad args are caller-recoverable and belong on the
     // IllegalArgumentException path, not in a runtime-failure envelope from the POST.
-    def itemIdInt
-    try {
-        itemIdInt = itemId as Integer
-    } catch (NumberFormatException | ClassCastException idErr) {
-        throw new IllegalArgumentException("${idParam} must be an integer ${type} code id (got '${itemId}')")
+    Integer itemIdInt = _exactIntId(itemId)
+    if (itemIdInt == null) {
+        throw new IllegalArgumentException("${idParam} must be an integer ${type} code id within the hub's id range (got ${_idShown(itemId)}). Nothing was changed.".toString())
     }
 
     // Self-update guard: blocks overwriting our own app source unless Developer Mode is on.
@@ -1638,6 +1805,8 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
 
         def success = false
         def errorMsg = null
+        // Only a JSON refusal is definite: any other reply, or a save at another id, may have changed the code.
+        boolean unknown = !(parsed instanceof Map) || parsed._unparseable || parsed.success == true
 
         if (parsed instanceof Map) {
             success = parsed.success == true
@@ -1677,6 +1846,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                     stash.requestId = packageCorrelation.requestId
                     stash.packageRef = packageCorrelation.packageRef
                 }
+                if (!success && unknown) stash.outcomeUnknown = true
                 // A dropped (empty) response is the expected self-update signature, but the success
                 // is inferred, not hub-confirmed -- mark it so consumers can choose to re-verify, and
                 // record what the App Code row must pass for the save to count as landed.
@@ -1734,29 +1904,9 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
             // Chrome network capture); this is deliberately extra behavior, opt-in only.
             // Apps only -- drivers refresh per-device, libraries are #include'd at compile.
             if (type == "app" && args.containsKey('triggerUpdated') && args.triggerUpdated != null) {
-                def triggerId = null
-                try { triggerId = args.triggerUpdated as Integer }
-                catch (Exception coerceErr) {
-                    successResult.triggerUpdated = args.triggerUpdated
-                    successResult.updatedFired = false
-                    successResult.repairHints = ["triggerUpdated must be a positive integer (instance appId); got '${args.triggerUpdated}'. The code save succeeded; lifecycle was NOT refreshed."]
-                    return successResult
-                }
-                if (triggerId == null || triggerId < 1) {
-                    successResult.triggerUpdated = args.triggerUpdated
-                    successResult.updatedFired = false
-                    successResult.repairHints = ["triggerUpdated must be a positive integer (instance appId). The code save succeeded; lifecycle was NOT refreshed."]
-                    return successResult
-                }
+                Integer triggerId = _exactIntId(args.triggerUpdated)
                 successResult.triggerUpdated = triggerId
                 try {
-                    if (!settings.enableDeveloperMode && _protectedAppIds().contains(triggerId.toString())) {
-                        successResult.updatedFired = false
-                        successResult.partial = true
-                        successResult.repairHints = ["App ${triggerId} is protected: triggerUpdated requires Developer Mode. No Done submit was sent. The new code is deployed (success:true); enable Developer Mode or refresh the app manually through its Hubitat UI."]
-                        mcpLog("warn", "hub-admin", "triggerUpdated refused for protected instance ${triggerId}: Developer Mode is required; no Done submit was sent")
-                        return successResult
-                    }
                     // Submitting Done on an already-installed instance is what fires
                     // updated(). The status check matters: hubInternalPostForm hands back a
                     // status for a response the platform client does not throw on, and
@@ -1811,6 +1961,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 out.note = _concurrentSaveNote(type)
                 out.retryable = true
             }
+            if (unknown) out.putAll([outcomeUnknown: true, note: _codeUpdateUnknownNote(type, itemId, sentVersion)])
             return out
         }
     } catch (Exception e) {
@@ -1820,6 +1971,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 def stash = [
                     success: false,
                     error: "${type.capitalize()} update failed: ${e.message}",
+                    outcomeUnknown: true,
                     sourceMode: sourceMode,
                     importUrl: (args.importUrl ?: null),
                     sourceLength: sourceLen,
@@ -1838,6 +1990,8 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
         return [
             success: false,
             error: "${type.capitalize()} update failed: ${e.message}",
+            outcomeUnknown: true,
+            note: _codeUpdateUnknownNote(type, itemId, sentVersion),
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
     }
@@ -1960,6 +2114,13 @@ def _toolUpdateAppCode(args, Map packageWorkerContext) {
     }
     // Checked before the confirm gate and any write: the OAuth leg runs only after a source save.
     if (args.oauth != null) _validateOAuthArg(args.oauth)
+    if (args.triggerUpdated != null) {
+        Integer triggerId = _exactIntId(args.triggerUpdated)
+        if (triggerId == null) throw new IllegalArgumentException("triggerUpdated must be the id of a running app, a positive whole number (got ${_idShown(args.triggerUpdated)}). Nothing was changed.".toString())
+        if (!settings.enableDeveloperMode && _protectedAppIds().contains(triggerId.toString())) {
+            throw new IllegalArgumentException("App ${triggerId} is protected: triggerUpdated requires Developer Mode. Nothing was changed. Save without triggerUpdated, or enable Developer Mode.".toString())
+        }
+    }
     if (args.oauth == null) {
         requireDestructiveConfirm(args.confirm)
         return toolUpdateItemCodeInner("app", "appId", args, packageWorkerContext)
@@ -2070,9 +2231,8 @@ private Map _updateAppOAuth(appId, oauth) {
                 refreshSecret: refreshSecret
             ], 30)
             // Distinguish "the hub answered, and said no" from "that was not a hub answer at all",
-            // mirroring hubInternalPostJson's _unparseable split. An HTML body here is almost always a
-            // Hub Security login page, and telling the caller to add an oauth block for that is a
-            // wrong-diagnosis dead end.
+            // mirroring hubInternalPostJson's _unparseable split. No note blames the app's source: the hub
+            // turns OAuth on for an app that declares neither an oauth block nor mappings.
             def parsed = null
             boolean unparseable = false
             if (respText) {
@@ -2088,22 +2248,22 @@ private Map _updateAppOAuth(appId, oauth) {
                 // Surface the hub's own error text from a structured failure rather than a generic message.
                 if (parsed.error || parsed.message) {
                     return [success: false, error: (parsed.error ?: parsed.message)?.toString(), response: respText?.take(300),
-                            note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled. If the hub did not find the app, get its ID from ${_codeListCall("app")}.".toString()]
+                            note: "If the hub did not find the app, get its ID from ${_codeListCall("app")}.".toString()]
                 }
             }
             if (unparseable) {
                 return [success: false, error: "/app/updateOAuth returned a non-JSON body", response: respText?.take(300),
-                        note: "That is not a hub OAuth answer -- an HTML body here is typically the Hub Security login page, so check the MCP app's Hub Security credentials (and that the hub is not mid-reboot). This says nothing about whether the app's source declares OAuth."]
+                        note: "The hub may be restarting, and the change may have landed: check the app's OAuth settings on its code page before retrying."]
             }
             if (!respText) {
                 return [success: false, error: "/app/updateOAuth returned an empty body",
                         note: "The request reached the hub but produced no answer, so the change may have landed: check the app's OAuth settings on its code page before retrying."]
             }
             return [success: false, error: "/app/updateOAuth did not report success", response: respText?.take(300),
-                    note: "The app's source must declare OAuth (an oauth block + mappings) before it can be enabled."]
+                    note: "Check the app's OAuth settings on its code page before retrying."]
         } catch (Exception e) {
             mcpLogError("hub-admin", "OAuth update failed", e)
-            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id and Hub Security credentials too."]
+            return [success: false, error: "OAuth update failed: ${e.message}", note: "The change may have landed: check the app's OAuth settings on its code page before retrying, above all with refreshSecret. Check the app id too."]
         }
     }
     return run()
@@ -2189,6 +2349,7 @@ def toolUpdateDriverCode(args) {
                 } else {
                     entry.error = r.error ?: "Update failed"
                     if (r.note) entry.note = r.note
+                    if (r.outcomeUnknown) entry.outcomeUnknown = true
                     if (r.retryable) entry.retryable = true
                     if (r.lastBackup) entry.lastBackup = r.lastBackup
                     if (r.conflict) {
@@ -2215,6 +2376,7 @@ def toolUpdateDriverCode(args) {
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
         if (successCount > 0 && !allSucceeded) out.partial = true
+        if (itemResults.any { it.outcomeUnknown == true }) out.outcomeUnknown = true
         return out
     }
 
@@ -2436,7 +2598,14 @@ def toolUpdateLibraryCode(args) {
         def stale = _staleVersionRejection(result)
         if (stale != null) return _versionConflictResult("library", "libraryId", libraryId, sentVersion, stale.currentVersion, expectedVersion != null)
 
-        if (result?.success == false) {
+        // An empty body arrives as null and a page that is not JSON as an _unparseable Map: neither says the save landed.
+        if (!(result instanceof Map) || !(result.success instanceof Boolean)) {
+            String got = result == null ? "an empty answer" : result instanceof Map && result._unparseable ? result.message : result.toString().take(200)
+            mcpLog("warn", "hub-admin", "Library ${libraryId} save was not confirmed: ${got}")
+            return [success: false, libraryId: libraryId, error: "The hub did not confirm the library update: ${got}".toString(),
+                    outcomeUnknown: true, note: _codeUpdateUnknownNote("library", libraryId, sentVersion)]
+        }
+        if (result.success == false) {
             def msg = _hubMessageText(result?.message) ?: "Hub returned failure"
             mcpLog("warn", "hub-admin", "Library update failed: ${msg}")
             return [
@@ -2464,7 +2633,8 @@ def toolUpdateLibraryCode(args) {
         return successResult
     } catch (Exception e) {
         mcpLogError("hub-admin", "Library update failed", e)
-        return [success: false, error: "Library update failed: ${e.message}"]
+        return [success: false, libraryId: libraryId, error: "Library update failed: ${e.message}", outcomeUnknown: true,
+                note: _codeUpdateUnknownNote("library", libraryId, sentVersion)]
     }
 }
 
@@ -2654,7 +2824,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     source: [type: "string", description: "Inline Groovy source (stubs only)."],
                     sourceFile: [type: "string", description: "File Manager filename (write it first via hub_write_file), e.g. my-app.groovy."],
                     importUrl: [type: "string", description: "URL the hub fetches directly (http/https)."],
-                    codeAppId: [type: "integer", description: "Second-step mode: instantiate already-installed code (the appId from a prior call) and commit the install; not combinable with source/sourceFile/importUrl."],
+                    codeAppId: [type: "integer", description: "Second-step mode: instantiate already-installed code (the appId from a prior call, or a built-in type's id from hub_list_apps(scope='types')) and commit the install; not combinable with source/sourceFile/importUrl."],
                     confirm: [type: "boolean", description: "REQUIRED: Must be true. Confirms backup was created and user approved."]
                 ],
                 required: ["confirm"]
@@ -2719,7 +2889,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     resave: [type: "boolean", description: "Re-save the current source without changes.[[FLAT_TRIM]] Runs entirely on-hub.[[/FLAT_TRIM]]"],
                     backup: [type: "boolean", description: "false: no pre-save backup.[[FLAT_TRIM]] Default true: the current source goes to File Manager first (hub_list_backups scope=source). Never taken in importUrl mode: the URL's publisher keeps the history.[[/FLAT_TRIM]]"],
                     expectedVersion: [type: "integer", description: "OPTIONAL lock: saves only if the code is still at this version, else conflict:true, no write."],
-                    triggerUpdated: [type: "integer", description: "OPTIONAL: running instance appId to refresh via updated() after saving, by re-submitting its mainPage Done form from live settings.[[FLAT_TRIM]] Protected targets require Developer Mode; unreadable live settings refuse the submit; on refusal/failure the code stays deployed (success:true, partial:true, updatedFired:false, repairHints). Omit for the editor's plain Save.[[/FLAT_TRIM]]"],
+                    triggerUpdated: [type: "integer", description: "OPTIONAL: running instance appId to refresh via updated() after saving, by re-submitting its mainPage Done form from live settings.[[FLAT_TRIM]] A protected target without Developer Mode is refused before the save; unreadable live settings refuse the submit; when the refresh fails the code stays deployed (success:true, partial:true, updatedFired:false, repairHints). Omit for the editor's plain Save.[[/FLAT_TRIM]]"],
                     oauth: [type: "object", description: "OPTIONAL: enable/configure OAuth on this app (apps only); e.g. {enabled:true}. Full shape: hub_get_tool_guide(section='hub_admin_write_code')."],
                     confirm: [type: "boolean", description: "REQUIRED: Must be true. Confirms backup was created and user approved."],
                     bestPracticeKey: [type: "string"]
@@ -2850,14 +3020,17 @@ A transport drop can lose the response while the hub still commits this write; v
         // Hub Admin App Configuration Read (grouped with installed-apps peers)
         [
             name: "hub_get_app_config",
-            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. controls lists the page's buttons and links with the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName. Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
+            description: """Read an installed classic app's page as the Hubitat UI renders it: the app's identity, the page's sections with each input in the shape hub_set_native_app(operation:'form') returns it, and its child apps and devices. The pages it links to are listed in page.hrefs. buttons ({title: [controlIds]}) and controls list what can be pressed, by the controlId that hub_set_native_app or hub_set_rule(operation:'form') takes as a step's activate value, and pageNote says when the hub rendered another page than pageName.[[FLAT_TRIM]] A parent's childAppGroups reads as hub_set_native_app operation 'group' takes it; config holds the settings of a Climate Scheduler, which operation 'config' writes.[[/FLAT_TRIM]] Secret values are redacted unless Hide passwords and credentials is off (always for a per-client token).""",
             inputSchema: [
                 type: "object",
                 properties: [
                     appId: [type: "string", description: "Installed-app ID (decimal). From hub_list_apps (scope='instances'), hub_list_rules, or the numeric id in the Hubitat UI URL (/installedapp/configure/<id>)."],
                     pageName: [type: "string", description: "The page to read instead of the default page: a page.hrefs[].page name from a page of this app already read."],
                     includeSettings: [type: "boolean", description: "Include the raw app-internal settings key-value map (default false). Set true only for power-user inspection.", default: false],
-                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs, whose map data is masked by key name and string data shown as stored, a credential-named URL query value masked (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true.", default: false],
+                    includeHtml: [type: "boolean", description: "Return each paragraph's HTML as the hub sends it instead of its text (default false). Use it when unsupported lists a button that needs a browser: the page's script shows which input it fills, and that input can be submitted directly.", default: false],
+                    includeStatus: [type: "boolean", description: "Also return the app's App Status lists: appState (the app's stored state as [{name, value}], credential-named values redacted), eventSubscriptions and scheduledJobs[[FLAT_TRIM]], whose map data is masked by key name and string data shown as stored, a credential-named URL query value masked[[/FLAT_TRIM]] (default false). Works with summary=true. Lists too large for one response come back cut, with statusTruncated=true; read the values with stateKeys.", default: false],
+                    stateKeys: [type: "array", items: [type: "string"], description: "Read only these appState entries, by name, with no page; every other option is ignored. A value too long for one response comes in parts: call again with cursor=nextCursor and join the valuePart texts."],
+                    cursor: [type: "string", description: "With stateKeys: the nextCursor of the previous read."],
                     summary: [type: "boolean", description: "Fast identity-only read: returns the thin app record (id, name, type, disabled, user) and the type's namespace, no config page; pageName/includeSettings ignored.", default: false]
                 ],
                 required: ["appId"]

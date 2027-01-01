@@ -1450,6 +1450,94 @@ def helperMethod() { return "ok" }
         result.success == false
         result.error.contains('Compilation error')
         result.note.contains('syntax errors')
+        !result.containsKey('outcomeUnknown')
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_library does not report success when the save answer is #label"() {
+        given:
+        enableWrite()
+        hubGet.register('/library/list/single/data/42') { params -> SAMPLE_RESPONSE_JSON }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> answer }
+
+        when:
+        def result = script.toolUpdateLibraryCode([libraryId: '42', source: SAMPLE_SOURCE, confirm: true])
+
+        then:
+        result.success == false
+        result.libraryId == '42'
+        result.error == "The hub did not confirm the library update: ${shown}"
+        result.note.startsWith('The update may or may not have landed')
+        result.note.contains("hub_get_source(type='library', id=42)")
+        result.note.contains('it was 1.')
+        result.outcomeUnknown == true
+
+        where:
+        label                 | answer                                             || shown
+        'empty'               | null                                               || 'an empty answer'
+        'not JSON'            | [_unparseable: true, message: 'a login page']      || 'a login page'
+        'without a success key' | [id: 42]                                         || '[id:42]'
+    }
+
+    def "hub_update_library whose save throws is unknown and says to compare the version before retrying"() {
+        given:
+        enableWrite()
+        hubGet.register('/library/list/single/data/42') { params -> SAMPLE_RESPONSE_JSON }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolUpdateLibraryCode([libraryId: '42', source: SAMPLE_SOURCE, confirm: true])
+
+        then:
+        result.success == false
+        result.libraryId == '42'
+        result.error == 'Library update failed: Read timed out'
+        result.outcomeUnknown == true
+        result.note == "The update may or may not have landed. Compare the version with hub_get_source(type='library', id=42) before retrying; it was 1."
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_library via dispatch reports an empty save answer as an error (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableWrite()
+        hubGet.register('/library/list/single/data/42') { params -> SAMPLE_RESPONSE_JSON }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> null }
+
+        when:
+        def response = mcpDriver.callTool('hub_update_library', [libraryId: '42', source: SAMPLE_SOURCE, confirm: true])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains('did not confirm the library update')
+        mcpDriver.parseInner(response).outcomeUnknown == true
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "#method refuses a source that is not text before the backup (#source)"() {
+        given:
+        enableWrite()
+        def uploads = []
+        def posts = []
+        script.metaClass.uploadHubFile = { String name, byte[] content -> uploads << name }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> posts << path; [success: true] }
+
+        when:
+        script."$method"([(idKey): '42', source: source, confirm: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == 'source must be the Groovy code as a string. Nothing was changed.'
+        uploads.isEmpty() && posts.isEmpty()
+
+        where:
+        [[method, idKey], source] << [[['toolUpdateLibraryCode', 'libraryId'], ['toolUpdateDriverCode', 'driverId']], [123, [a: 1], ['x']]].combinations()
     }
 
     def "hub_update_library has no collision answer: a database message keeps the normal note"() {

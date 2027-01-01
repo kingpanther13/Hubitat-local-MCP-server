@@ -441,6 +441,7 @@ private Map _toolRestoreSourceBackup(args) {
 
     // Now push the backup source directly via the hub internal API (bypass toolUpdateAppCode to avoid
     // its backupItemSource call which would overwrite our original backup file)
+    boolean sent = false
     try {
         // Fetch current version for optimistic locking
         def ajaxPath = (entry.type == "app") ? "/app/ajax/code" : "/driver/ajax/code"
@@ -456,6 +457,7 @@ private Map _toolRestoreSourceBackup(args) {
         // Same JSON save endpoint the update path uses; id present => in-place update.
         def savePath = (entry.type == "app") ? "/app/saveOrUpdateJson" : "/driver/saveOrUpdateJson"
 
+        sent = true
         def parsed = hubInternalPostJson(savePath, groovy.json.JsonOutput.toJson([
             id: entry.id as Integer,
             source: source,
@@ -491,7 +493,15 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: source.length(),
                     at: now()
                 ]
-                if (success && parsed == null) stash.assumed = true
+                if (!success && (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true)) stash.outcomeUnknown = true
+                if (success && parsed == null) {
+                    stash.assumed = true
+                    if (currentVersion != null) {
+                        stash.status = "saving"
+                        stash.startedVersion = currentVersion
+                        stash.appId = entry.id.toString()
+                    }
+                }
                 atomicState.lastSelfDeploy = stash
             } catch (Exception stashErr) {
                 mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
@@ -524,19 +534,22 @@ private Map _toolRestoreSourceBackup(args) {
             return restoreResult
         } else {
             mcpLog("error", "hub-admin", "Restore failed for ${entry.type} ID ${entry.id}: ${errorMsg ?: 'unknown error'}")
-            return [
+            def failed = [
                 success: false,
                 error: "Restore failed: ${errorMsg ?: 'unknown error'}",
                 backupKey: args.backupKey,
                 message: "Check the live source and confirm this backup is still available with hub_get_backup before retrying or restoring manually.",
                 directDownload: "http://<HUB_IP>/local/${entry.fileName}"
             ]
+            // Only a JSON refusal is definite: any other reply, or a save at another id, may have changed the code.
+            if (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true) failed.outcomeUnknown = true
+            return failed
         }
     } catch (Exception e) {
         mcpLogError("hub-admin", "Restore failed with exception for ${entry.type} ID ${entry.id}", e)
         if (isSelfRestore) {
             try {
-                atomicState.lastSelfDeploy = [
+                def stash = [
                     success: false,
                     error: "Restore failed: ${e.message}",
                     sourceMode: "restore",
@@ -544,17 +557,22 @@ private Map _toolRestoreSourceBackup(args) {
                     sourceLength: (source != null ? source.length() : 0),
                     at: now()
                 ]
+                if (sent) stash.outcomeUnknown = true
+                atomicState.lastSelfDeploy = stash
             } catch (Exception stashErr) {
                 mcpLog("error", "hub-admin", "lastSelfDeploy stash write failed -- self-restore outcome record lost: ${stashErr}")
             }
         }
-        return [
+        def failed = [
             success: false,
             error: "Restore failed: ${e.message}",
             backupKey: args.backupKey,
             message: "Check the live source and confirm this backup is still available with hub_get_backup before retrying or restoring manually.",
             directDownload: "http://<HUB_IP>/local/${entry.fileName}"
         ]
+        // A save POST that threw may still have landed.
+        if (sent) failed.outcomeUnknown = true
+        return failed
     }
 }
 
@@ -802,7 +820,7 @@ def toolCreateHubBackup(args) {
             success: false,
             error: "Backup failed: ${e.message}",
             note: "The backup could not be created. Do NOT proceed with any Write master operations. " +
-                  "Check Hub Security credentials if Hub Security is enabled, or try creating a backup manually from the Hubitat web UI."
+                  "Retry, or create a backup from the Hubitat web UI."
         ]
     }
 }
@@ -1254,11 +1272,6 @@ private Map _restoreRequestFailed(String type, String location, Exception e) {
             note: "The hub may be rebooting into the restore. Do not resend: wait a few minutes, then check hub_get_info (uptime) before deciding."]
 }
 
-private _parseJsonOrNull(String raw) {
-    if (!raw) return null
-    try { return new groovy.json.JsonSlurper().parseText(raw) } catch (Exception e) { return null }
-}
-
 // A full backup on this hub: the UI can only download and re-upload it, so do exactly that. The
 // listed size ("7 MB", whole megabytes) is checked first; the cap after the download catches rounding.
 private Map _restoreLocalFullBackup(String fileName, Map opts) {
@@ -1513,7 +1526,7 @@ A transport drop can lose the response while the hub still commits this write; v
         ],
         [
             name: "hub_restore_backup",
-            description: """⚠️ Restore a backup — tell the user first; hub-DB scopes REBOOT the hub.[[FLAT_TRIM]] scope=source (default): an app/driver/rule by backupKey, or an edited complete rule snapshot by sourceFile (existing original rule only). For backupKey: deleted code → hub_create_*; deleted rules DO recreate; a rule restores in place by default; preserveRuleId:false restores a Rule Machine backup that has an App Cloner export as an exact copy with a NEW id -- read ruleId and restoredVia from the result. scope=hub_local/hub_cloud: restore the WHOLE hub DB (hub_local→fileName; hub_cloud→path+cloudBackupPassword); a full local backup (fullBackup:true) runs the full-restore flow with fullRestore choosing radios/files. scope=hub_uploaded: upload an external .lzf (or a full .tar.gz) from backupUrl, then restore (open-world).[[/FLAT_TRIM]] Write master + confirm.
+            description: """⚠️ Restore a backup — tell the user first; hub-DB scopes REBOOT the hub.[[FLAT_TRIM]] scope=source (default): an app/driver/rule by backupKey, or an edited complete rule snapshot by sourceFile (existing original rule only). For backupKey: deleted code → hub_create_*; deleted rules DO recreate; a rule restores in place by default; a deleted rule or app, or one with preserveRuleId:false, is restored from the hub's export in its backup, when it has one, as a copy with a NEW id -- read ruleId and restoredVia from the result. scope=hub_local/hub_cloud: restore the WHOLE hub DB (hub_local→fileName; hub_cloud→path+cloudBackupPassword); a full local backup (fullBackup:true) runs the full-restore flow with fullRestore choosing radios/files. scope=hub_uploaded: upload an external .lzf (or a full .tar.gz) from backupUrl, then restore (open-world).[[/FLAT_TRIM]] Write master + confirm.
 A transport drop can lose the response while the hub still commits this write; verify current hub state before retrying.[[FLAT_TRIM]] See hub_get_tool_guide(section='slow_ops').[[/FLAT_TRIM]]
 """,
             inputSchema: [
@@ -1527,7 +1540,7 @@ A transport drop can lose the response while the hub still commits this write; v
                     cloudBackupPassword: [type: "string", description: "scope=hub_cloud: cloud backup encryption password."],
                     backupUrl: [type: "string", description: "scope=hub_uploaded: http(s) URL of the .lzf or full .tar.gz."],
                     fullRestore: [type: "object", description: "[[FLAT_TRIM]]Full backups: {restoreZigbee?, restoreZwave?, restoreFiles?, deleteExistingFiles?, allowZwaveFirmwareMismatch?} (default false).[[/FLAT_TRIM]]"],
-                    preserveRuleId: [type: "boolean", description: "Keep the rule id (default true).[[FLAT_TRIM]] true: restore an RM/native app backup in place; complete rule snapshots, including complete older formats, replay native state and settings. Incomplete older snapshots use compatibility settings replay. false: restore a Rule Machine backupKey that carries an App Cloner export as an exact copy with a NEW id, deleting the old rule once the copy matches the backup; a Button Rule cannot be copied and is restored in place. When the original rule no longer exists the snapshot is recreated under a NEW id even with true. sourceFile requires true or omitted.[[/FLAT_TRIM]]"],
+                    preserveRuleId: [type: "boolean", description: "Keep the rule id (default true).[[FLAT_TRIM]] true: restore an RM/native app backup in place; complete rule snapshots, including complete older formats, replay native state and settings. Incomplete older snapshots use compatibility settings replay. false: restore a rule or app backupKey that carries the hub's export as a copy with a NEW id, deleting the old one once the copy matches the backup; a Button Rule cannot be copied and is restored in place. When the original rule or app no longer exists the snapshot is recreated under a NEW id even with true. sourceFile requires true or omitted.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED true. Confirms the restore (hub-DB scopes reboot)."],
                 ],
                 required: ["confirm"]

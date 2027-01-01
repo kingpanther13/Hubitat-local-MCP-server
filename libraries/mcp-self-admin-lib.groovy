@@ -84,15 +84,19 @@ def toolUpdateMcpSettings(args) {
     // writes complete, so an audit can never over-claim success on a partially-applied batch.
 
     // Two-phase audit so post-mortem investigators can distinguish "validation accepted N
-    // keys" (attempted) from "all N writes landed" (applied). Both fire at WARN.
-    mcpLog("warn", "developer-mode", "hub_update_mcp_settings: attempted=${updates}")
+    // keys" (attempted) from "all N writes landed" (applied).
+    String scopeAudit = hasDeviceScope ? "mode=${deviceScopeResult.mode} resulting=${deviceScopeResult.resultIds} added=${deviceScopeResult.added} removed=${deviceScopeResult.removed} removedMissing=${deviceScopeResult.removedMissing*.id}" : null
+    if (updates) _mcpSettingsAudit("settings attempted: ${updates}")
     if (hasDeviceScope) {
-        mcpLog("warn", "developer-mode", "hub_update_mcp_settings selectedDevices: attempted mode=${deviceScopeResult.mode} resulting=${deviceScopeResult.resultIds} added=${deviceScopeResult.added} removed=${deviceScopeResult.removed}")
+        _mcpSettingsAudit("selectedDevices attempted: ${scopeAudit}")
         // WRITE the device-access scope: re-scope the selectedDevices capability multi-select. The
         // single-device wizard paths write [type:"capability.*", value:<id>]; the multi-select takes
         // the SAME type with a List value. Ids are the String form the hub accepts. Done here (in the
         // apply phase) rather than inside the validate helper so no write happens until every
         // validation passed. The "applied" audit for this is deferred to AFTER the scalar loop below.
+        // The hub keeps a deleted device in the stored input (Troubleshooting Center lists it as a
+        // missing selection) and updateSetting leaves it there; clearing the input first drops it.
+        app.removeSetting("selectedDevices")
         app.updateSetting("selectedDevices", [type: "capability.*", value: deviceScopeResult.resultIds])
     }
 
@@ -117,10 +121,8 @@ def toolUpdateMcpSettings(args) {
 
     // "applied" audits fire only now -- after EVERY write (scope + scalars) has completed -- so a
     // scalar write that throws mid-loop can never leave a falsely-reassuring "applied" line behind.
-    mcpLog("warn", "developer-mode", "hub_update_mcp_settings: applied=${updates}")
-    if (hasDeviceScope) {
-        mcpLog("warn", "developer-mode", "hub_update_mcp_settings selectedDevices: applied mode=${deviceScopeResult.mode} authorizedCount=${deviceScopeResult.resultIds.size()}")
-    }
+    if (updates) _mcpSettingsAudit("settings applied: ${updates}")
+    if (hasDeviceScope) _mcpSettingsAudit("selectedDevices applied: ${scopeAudit}")
 
     def updateCount = updates.size() + (hasDeviceScope ? 1 : 0)
     def settingWord = updateCount == 1 ? "setting" : "settings"
@@ -150,11 +152,18 @@ def toolUpdateMcpSettings(args) {
             authorizedDeviceIds: deviceScopeResult.authorizedDeviceIds,
             authorizedCount: deviceScopeResult.authorizedCount,
             added: deviceScopeResult.added,
-            removed: deviceScopeResult.removed
+            removed: deviceScopeResult.removed,
+            removedMissing: deviceScopeResult.removedMissing
         ]
+        if (deviceScopeResult.missingWarning) result.selectedDevices.warning = deviceScopeResult.missingWarning
         result.message = result.message + " " + deviceScopeResult.message
     }
     return result
+}
+
+// Recorded whatever the MCP log level is, as the write log is, so every change this tool makes is in the log.
+private void _mcpSettingsAudit(msg) {
+    _mcpLogRecord(initDebugLogs(), "warn", "developer-mode", "hub_update_mcp_settings ${msg}".toString(), null, null)
 }
 
 // Per-client access tokens through the Developer Mode tool: the same operations as the Advanced
@@ -173,50 +182,63 @@ private Map _mcpClientTokenOperation(op) {
 
 private Map _mcpClientTokenResult(op) {
     if (!(op instanceof Map)) throw new IllegalArgumentException("clientToken must be an object: {action: list|create|update|rotate|revoke|revokeUntracked, clientId?, label?, access?}")
-    String action = op.action?.toString()
-    String id = op.clientId?.toString()
-    if (action in ["update", "rotate", "revoke"]) {
-        if (!id) throw new IllegalArgumentException("clientToken.clientId is required for action '${action}' (see action 'list').")
-        if (!_clientTokens().containsKey(id)) throw new IllegalArgumentException("No client token with clientId ${id} (see action 'list').")
-    }
-    if (op.access != null && !(op.access instanceof Map)) throw new IllegalArgumentException("clientToken.access must be an object: {tools, read, write, local, cloud, toolNumber}.")
-    switch (action) {
-        case "revokeUntracked":
-            return _revokeUntrackedAccessTokens()
-        case "list":
-            def clients = _clientTokens().collect { cid, c ->
-                [clientId: cid.toString(), label: c?.label, token: c?.token, access: _clientAccessView(cid.toString())]
-            }
-            return [success: true, clients: clients.sort { it.clientId.isInteger() ? (it.clientId as Integer) : 0 },
-                    untrackedTokens: _untrackedAccessTokens().size()]
-        case "create":
-            // Validated before the token exists, so a bad access map creates nothing.
-            if (op.access) _clientAccessWrites("0", op.access as Map)
-            def created = _createClientToken(op.label?.toString())
-            if (!created.success) return created
-            String newId = created.clientId.toString()
-            if (op.access) _clientAccessWrites(newId, op.access as Map).each { name, value -> app.updateSetting(name, value) }
-            mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: created client '${created.label}' (id ${newId})")
-            return created + [access: _clientAccessView(newId),
-                              localUrl: "${getFullLocalApiServerUrl()}/mcp?access_token=${created.token}".toString(),
-                              cloudUrl: "${getFullApiServerUrl()}/mcp?access_token=${created.token}".toString()]
-        case "update":
-            if (!op.access) throw new IllegalArgumentException("clientToken.access is required for action 'update'.")
-            def writes = _clientAccessWrites(id, op.access as Map)
-            writes.each { name, value -> app.updateSetting(name, value) }
-            mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: updated access of client id ${id}: ${writes.keySet().sort()}")
-            return [success: true, clientId: id, label: _clientTokens().get(id)?.label, access: _clientAccessView(id)]
-        case "rotate":
-            def rotated = _rotateClientToken(id)
-            if (rotated.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: rotated client id ${id}")
-            return rotated
-        case "revoke":
-            def revoked = _revokeClientToken(id)
-            if (revoked.success) mcpLog("warn", "developer-mode", "hub_update_mcp_settings clientToken: revoked client id ${id}")
-            return revoked
-        default:
-            throw new IllegalArgumentException("clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: ${action}).")
-    }
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        def unknownKeys = op.keySet().findAll { !(it in ["action", "clientId", "label", "access"]) }
+        if (unknownKeys) throw new IllegalArgumentException("Unknown clientToken keys: ${unknownKeys.sort()}. Allowed: action, clientId, label, access. Nothing was changed.")
+        String action = op.action?.toString()
+        String id = op.clientId?.toString()
+        // A key the action does not use would be dropped while the call reports success.
+        def takes = [create: ["action", "label", "access"], update: ["action", "clientId", "access"],
+                     rotate: ["action", "clientId"], revoke: ["action", "clientId"],
+                     list: ["action"], revokeUntracked: ["action"]].get(action)
+        def unused = takes ? op.keySet().findAll { !(it in takes) } : null
+        if (unused) throw new IllegalArgumentException("clientToken action '${action}' does not take: ${unused.sort().join(', ')}. It takes: ${takes.join(', ')}. Nothing was changed.")
+        if (action in ["update", "rotate", "revoke"]) {
+            if (!id) throw new IllegalArgumentException("clientToken.clientId is required for action '${action}' (see action 'list').")
+            if (!_clientTokens().containsKey(id)) throw new IllegalArgumentException("No client token with clientId ${id} (see action 'list').")
+        }
+        if (op.access != null && !(op.access instanceof Map)) throw new IllegalArgumentException("clientToken.access must be an object: {tools, read, write, local, cloud, toolNumber}.")
+        switch (action) {
+            case "revokeUntracked":
+                def cleaned = _revokeUntrackedAccessTokens()
+                if (cleaned.success) _mcpSettingsAudit("clientToken: revoked ${cleaned.revoked} untracked token(s)")
+                return cleaned
+            case "list":
+                def clients = _clientTokens().collect { cid, c ->
+                    [clientId: cid.toString(), label: c?.label, token: c?.token, access: _clientAccessView(cid.toString())]
+                }
+                return [success: true, clients: clients.sort { it.clientId.isInteger() ? (it.clientId as Integer) : 0 },
+                        untrackedTokens: _untrackedAccessTokens().size()]
+            case "create":
+                // Validated before the token exists, so a bad access map creates nothing.
+                if (op.access) _clientAccessWrites("0", op.access as Map)
+                def created = _createClientToken(op.label?.toString())
+                if (!created.success) return created
+                String newId = created.clientId.toString()
+                if (op.access) _clientAccessWrites(newId, op.access as Map).each { name, value -> app.updateSetting(name, value) }
+                _mcpSettingsAudit("clientToken: created client '${created.label}' (id ${newId})")
+                return created + [access: _clientAccessView(newId),
+                                  localUrl: "${getFullLocalApiServerUrl()}/mcp?access_token=${created.token}".toString(),
+                                  cloudUrl: "${getFullApiServerUrl()}/mcp?access_token=${created.token}".toString()]
+            case "update":
+                if (!op.access) throw new IllegalArgumentException("clientToken.access is required for action 'update'.")
+                def writes = _clientAccessWrites(id, op.access as Map)
+                writes.each { name, value -> app.updateSetting(name, value) }
+                _mcpSettingsAudit("clientToken: updated access of client id ${id}: ${writes.keySet().sort()}")
+                return [success: true, clientId: id, label: _clientTokens().get(id)?.label, access: _clientAccessView(id)]
+            case "rotate":
+                def rotated = _rotateClientToken(id)
+                if (rotated.success) _mcpSettingsAudit("clientToken: rotated client id ${id}")
+                return rotated
+            case "revoke":
+                def revoked = _revokeClientToken(id)
+                if (revoked.success) _mcpSettingsAudit("clientToken: revoked client id ${id}")
+                return revoked
+            default:
+                throw new IllegalArgumentException("clientToken.action must be one of list, create, update, rotate, revoke, revokeUntracked (got: ${action}).")
+        }
+    }.call(null)
 }
 
 // VALIDATE + COMPUTE a device-access scope change to selectedDevices (no write). Used by
@@ -237,8 +259,9 @@ private Map _mcpClientTokenResult(op) {
 // (selectedDevices: ["1","2"] == {mode:"replace", ids:["1","2"]}). replace sets the authorized set
 // to exactly ids; add unions; remove subtracts. All three are idempotent for fixed ids.
 //
-// Returns [success:true, mode, resultIds, added, removed, authorizedDeviceIds, authorizedCount,
-// message] on success; returns [success:false, error, note] for a runtime fetch failure; throws
+// Returns [success:true, mode, resultIds, added, removed, removedMissing ([id, name] rows from the
+// app page), missingWarning (null unless that page could not be read), authorizedDeviceIds,
+// authorizedCount, message] on success; returns [success:false, error, note] for a runtime fetch failure; throws
 // IllegalArgumentException for caller-recoverable validation errors. Touches no hub state.
 private Map _validateMcpDeviceScope(scopeValue) {
     // Accept a bare array (replace shorthand) or a structured {mode, ids, allowEmpty} object.
@@ -248,6 +271,8 @@ private Map _validateMcpDeviceScope(scopeValue) {
     if (scopeValue instanceof List) {
         rawIds = scopeValue
     } else if (scopeValue instanceof Map) {
+        def unknownKeys = scopeValue.keySet().findAll { !(it in ["mode", "ids", "allowEmpty"]) }
+        if (unknownKeys) throw new IllegalArgumentException("Unknown selectedDevices keys: ${unknownKeys.sort()}. Allowed: mode, ids, allowEmpty. Nothing was changed.")
         mode = (scopeValue.mode == null) ? "replace" : scopeValue.mode.toString().trim()
         rawIds = scopeValue.ids
         allowEmpty = (scopeValue.allowEmpty == true)
@@ -320,13 +345,26 @@ private Map _validateMcpDeviceScope(scopeValue) {
     // Self-lockout guard: an empty resulting set blinds the MCP server to every selected device
     // (only MCP-managed virtual devices would remain reachable). Same footgun class as why
     // enableWrite/enableDeveloperMode are excluded from the scalar allowlist -- require an explicit
-    // allowEmpty:true to proceed.
-    if (resultSet.isEmpty() && !allowEmpty) {
+    // allowEmpty:true to proceed. A scope that is already empty loses nothing: the hub hides deleted
+    // devices, so a setting that holds only those reads as empty and can still be cleared.
+    if (resultSet.isEmpty() && !currentSet.isEmpty() && !allowEmpty) {
         throw new IllegalArgumentException("Refusing to empty the MCP device-access scope: the resulting set is empty, which blinds the MCP server to every selected device. Pass selectedDevices.allowEmpty:true to confirm you intend to clear the scope.")
     }
 
     def added = (resultSet - currentSet) as List
     def removed = (currentSet - resultSet) as List
+    // Deleted devices the hub still keeps in the input; settings.selectedDevices hides them and the write drops them.
+    def removedMissing = []
+    String missingWarning = null
+    try {
+        String body = hubInternalGet("/installedapp/configure/json/${app.id}")
+        if (!body?.trim()) throw new IllegalStateException("the hub returned an empty page")
+        def page = new groovy.json.JsonSlurper().parseText(body)
+        removedMissing = (page?.missingDeviceSelections ?: []).findAll { it?.inputName == "selectedDevices" && it?.deviceId != null }
+            .collect { [id: it.deviceId.toString(), name: it.displayName] }.unique { it.id }
+    } catch (Exception e) {
+        missingWarning = "The app page could not be read to list the deleted devices this write drops from the setting (${e.message}). They are dropped all the same.".toString()
+    }
 
     // Proper singular/plural for the human-readable message (1 device vs 2 devices).
     def dw = { n -> n == 1 ? "device" : "devices" }
@@ -338,7 +376,9 @@ private Map _validateMcpDeviceScope(scopeValue) {
         authorizedCount: resultIds.size(),
         added: added,
         removed: removed,
-        message: "MCP device-access scope updated (mode=${mode}): ${resultIds.size()} ${dw(resultIds.size())} authorized, ${added.size()} ${dw(added.size())} added, ${removed.size()} ${dw(removed.size())} removed. Device visibility changed -- MCP clients may need to reconnect to refresh which devices are exposed."
+        removedMissing: removedMissing,
+        missingWarning: missingWarning,
+        message: "MCP device-access scope updated (mode=${mode}): ${resultIds.size()} ${dw(resultIds.size())} authorized, ${added.size()} ${dw(added.size())} added, ${removed.size()} ${dw(removed.size())} removed${removedMissing ? ", ${removedMissing.size()} deleted ${dw(removedMissing.size())} cleared from the setting" : ""}. Device visibility changed -- MCP clients may need to reconnect to refresh which devices are exposed."
     ]
 }
 
@@ -528,6 +568,7 @@ def toolUpdatePackage(args) {
         throw new IllegalArgumentException("ref is required: a branch, tag, or commit SHA to deploy (e.g. 'main' or a PR head SHA).")
     }
     ref = ref.trim()
+    _requireBooleanOptions(args, ["dryRun"])
     if (args?.dryRun == true) return _updatePackageBody(args as Map, ref, true)
 
     requireDestructiveConfirm(args?.confirm)
@@ -547,7 +588,7 @@ def toolUpdatePackage(args) {
                 catch (Exception ignored) { }
             }
             refusal = [
-                success: false, isError: true, status: "duplicate_in_flight",
+                success: false, status: "duplicate_in_flight",
                 inFlight: summary,
                 error: "A package deploy (ref '${inFlight.ref}') is already running on this hub. Nothing was changed.",
                 note: "Do not re-run the deploy. Watch hub_get_info.lastSelfDeploy for a record whose requestId matches the original acceptance response."
@@ -572,7 +613,7 @@ def toolUpdatePackage(args) {
                 try { atomicState.remove("packageDeployInFlight") } catch (Exception ignored) { }
             }
         }
-        return [success: false, isError: true, status: "schedule_failed", ref: ref,
+        return [success: false, status: "schedule_failed", ref: ref,
                 error: "Package deploy could not be scheduled: ${scheduleErr.message}. Nothing was changed.",
                 note: "The in-flight marker was released, so this call is safe to retry with the same ref. If it keeps failing, the hub's scheduler is refusing jobs -- check hub_get_logs, then deploy each app with hub_update_app instead."]
     }
@@ -997,12 +1038,12 @@ def _getAllToolDefinitions_partSelfAdmin() {
     return [
         [
             name: "hub_update_mcp_settings",
-            description: "Update one or more of the MCP rule app's own settings (toggles, log levels, tuning, the device-access scope) in place[[FLAT_TRIM]], or manage its per-client access tokens[[/FLAT_TRIM]] — self-administer the app without the Hubitat UI. Gated on enableDeveloperMode + the Write master + confirm=true + a recent backup.[[FLAT_TRIM]] Every successful write is logged at WARN for audit. Changing an enable* toggle or useGateways reshapes tools/list, and changing selectedDevices changes which devices are visible, so MCP clients may need to reconnect to refresh cached schemas / device visibility.[[/FLAT_TRIM]]",
+            description: "Update one or more of the MCP rule app's own settings (toggles, log levels, tuning, the device-access scope) in place[[FLAT_TRIM]], or manage its per-client access tokens[[/FLAT_TRIM]] — self-administer the app without the Hubitat UI. Gated on enableDeveloperMode + the Write master + confirm=true + a recent backup.[[FLAT_TRIM]] Every successful change is logged at WARN for audit, whatever the MCP log level. Changing an enable* toggle or useGateways reshapes tools/list, and changing selectedDevices changes which devices are visible, so MCP clients may need to reconnect to refresh cached schemas / device visibility.[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
-                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"debugLogging\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except the UI-only ones[[FLAT_TRIM]] (enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins)[[/FLAT_TRIM]]; its type, range and options come from the page, and an unknown key is refused with the list of settings. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device reads, writes, commands, inventory, health, dependents, swaps and replacements reach ANY hub device by id, IGNORING selectedDevices.[[FLAT_TRIM]] enableLocalAccess / enableCloudAccess (bool): allow requests over the LAN / Hubitat cloud endpoint; a call cannot turn off the connection it arrived on.[[/FLAT_TRIM]] mcpLogLevel: debug|info|warn|error. maxConcurrentWrites: integer 0-100[[FLAT_TRIM]] (default 2; 0 disables the server-side all-write concurrency cap)[[/FLAT_TRIM]].[[FLAT_TRIM]] backupBeforeRuleEdits (bool, default ON): take one fresh snapshot per edit batch or form workflow of a Rule Machine rule or Button Rule; other classic apps reuse theirs from the last hour. backupEveryRuleWrite (bool, default OFF): other classic apps take a fresh one for every update or form workflow too; the steps within one share its first snapshot. backupBudgetMb: whole number of MB from 1 to 1000000 (default 10): code and rule backups are evicted only when together they exceed it, oldest first across every item, and only the backup being taken and an active restore target are kept; see hub_get_tool_guide(section='backup').[[/FLAT_TRIM]][[FLAT_TRIM]] bypassDeviceAllowlist is independent of Developer Mode.[[/FLAT_TRIM]] selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings]}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system') for per-mode semantics."],
-                    clientToken: [type: "object", description: "Per-client tokens, instead of settings: see hub_get_tool_guide(section='hub_admin_write_system').[[FLAT_TRIM]] {action: list|create|update|rotate|revoke, ...}. Shape: clientId (update/rotate/revoke), label (create), access? {tools: [names]|\"all\", read, write, local, cloud, toolNumber: main|none|0-9}. create and rotate return the new token; a new client starts with every grantable tool on and access narrows it.[[/FLAT_TRIM]]"],
+                    settings: [type: "object", description: "Map of setting key → new value[[FLAT_TRIM]] (e.g. {\"mcpLogLevel\":\"warn\",\"debugLogging\":true})[[/FLAT_TRIM]]. Any setting on the app's pages except the UI-only ones[[FLAT_TRIM]] (enableWrite, enableDeveloperMode, disabled_tools, disabled_gateways, protectedAppIds and additionalAllowedOrigins)[[/FLAT_TRIM]]; its type, range and options come from the page, and an unknown key or bad value is refused with what is accepted. bypassDeviceAllowlist (bool, default OFF): DANGEROUS escape hatch — when ON native device tools[[FLAT_TRIM]] (reads, writes, commands, inventory, health, dependents, swaps and replacements)[[/FLAT_TRIM]] reach ANY hub device by id, IGNORING selectedDevices. selectedDevices = the device-access scope[[FLAT_TRIM]]: {mode:replace|add|remove, ids:[device id strings], allowEmpty?}; a bare array is shorthand for a destructive replace[[/FLAT_TRIM]] — see hub_get_tool_guide(section='hub_admin_write_system')."],
+                    clientToken: [type: "object", description: "Per-client tokens, instead of settings: see hub_get_tool_guide(section='hub_admin_write_system').[[FLAT_TRIM]] {action: list|create|update|rotate|revoke|revokeUntracked, ...}. Shape: clientId (update/rotate/revoke), label (create), access? {tools: [names]|\"all\", read, write, local, cloud, toolNumber: main|none|0-9}. create and rotate return the new token; a new client starts with every grantable tool on and access narrows it.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED: must be true to confirm the operation"]
                 ],
                 required: ["confirm"]
@@ -1010,17 +1051,13 @@ def _getAllToolDefinitions_partSelfAdmin() {
         ],
         [
             name: "hub_update_package",
-            description: """Developer Mode self-deploy: full HPM-repair of the MCP package at a git ref in one call -- OVERRIDES whatever is installed, anchored to packageManifest.json AT `ref` so an UNMERGED PR installs.[[FLAT_TRIM]] (Plain HPM Repair only reads the PUBLISHED manifest, so it can't reach an unmerged PR's artifacts.)[[/FLAT_TRIM]]
-
-Gated on enableDeveloperMode[[FLAT_TRIM]] (the tool is hidden from tools/list when Developer Mode is off)[[/FLAT_TRIM]] + the Write master + confirm=true + a recent backup. Use dryRun=true to fetch + parse + plan with ZERO writes (no confirm/backup needed)[[FLAT_TRIM]] and see exactly which bundles and apps would deploy[[/FLAT_TRIM]].
-
-A real deploy is accepted quickly with `status: "in_progress"` and runs in the background; do NOT submit it again while one is in flight.[[FLAT_TRIM]] The background run uses Hubitat's own scheduler, so neither the cloud relay nor the MCP client's request timeout has to stay open for the minutes-long repair; a concurrent second deploy is refused. Poll hub_get_info.lastSelfDeploy until its `requestId` matches the acceptance response; that bound record's `success`/`error` fields carry the outcome. No client extension or custom token is required.[[/FLAT_TRIM]]
+            description: """Developer Mode self-deploy: install the MCP package as packageManifest.json at git `ref` declares it[[FLAT_TRIM]] (an unmerged PR included)[[/FLAT_TRIM]], overriding what is installed. Needs Developer Mode, the Write master, confirm=true and a backup <24h; dryRun=true plans with no writes and no confirm. A real deploy answers `status: "in_progress"` and runs in the background; do not send it again while one runs.[[FLAT_TRIM]] Poll hub_get_info.lastSelfDeploy until its `requestId` matches; its `success`/`error` carry the outcome.[[/FLAT_TRIM]]
 """,
             inputSchema: [
                 type: "object",
                 properties: [
-                    ref: [type: "string", description: "Branch, tag, or commit SHA to deploy (e.g. 'main' or a PR head SHA)."],
-                    dryRun: [type: "boolean", description: "OPTIONAL. When true, report the deploy plan with NO writes (skips the confirm/backup gate). Default false."],
+                    ref: [type: "string", description: "Branch, tag, or commit SHA to deploy[[FLAT_TRIM]] (e.g. 'main' or a PR head SHA)[[/FLAT_TRIM]]."],
+                    dryRun: [type: "boolean", description: "OPTIONAL. When true, report the deploy plan with NO writes[[FLAT_TRIM]] (skips the confirm/backup gate). Default false[[/FLAT_TRIM]]."],
                     baseUrl: [type: "string", description: "OPTIONAL raw-source base override (no trailing slash); defaults to the canonical repo.[[FLAT_TRIM]] Per-call URLs are built as <baseUrl>/<ref>/<path>. Use for forks / CI branches on a different remote.[[/FLAT_TRIM]]"],
                     confirm: [type: "boolean", description: "REQUIRED for a real deploy (omit for dryRun). Must be true; confirms a recent backup exists and the user approved the self-deploy."],
                     args: [type: "object"]

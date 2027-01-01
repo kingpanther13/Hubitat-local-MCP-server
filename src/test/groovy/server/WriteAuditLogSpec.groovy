@@ -99,14 +99,20 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'success'              | 'completed' | { Map a -> [success: true] }                                           | { it == null }
         'background requestId' | 'accepted'  | { Map a -> [success: true, status: 'in_progress', requestId: 'r1'] }   | { it == null }
         'paused remainder'     | 'partial'   | { Map a -> [success: true, status: 'in_progress', stepsRemaining: [1]] } | { it?.contains('remaining work') }
-        'partial flag'         | 'partial'   | { Map a -> [success: false, partial: true] }                           | { it != null }
+        'partial flag'         | 'partial'   | { Map a -> [success: false, partial: true] }                           | { it == 'some items did not apply' }
+        'partial, rest unknown' | 'partial'  | { Map a -> [success: false, partial: true, outcomeUnknown: true] }     | { it == 'some items applied and the hub did not confirm the rest' }
         'isError'              | 'failed'    | { Map a -> [isError: true, error: 'token=abc leaked text'] }           | { it == 'tool returned a failure result' }
         'success false'        | 'failed'    | { Map a -> [success: false, status: 'not_found', error: 'x'] }         | { it == 'not_found' }
+        'a deploy running'     | 'failed'    | { Map a -> [success: false, status: 'duplicate_in_flight', error: 'x'] } | { it == 'duplicate_in_flight' }
+        'the Thread state'     | 'failed'    | { Map a -> [success: false, enabled: false, status: 'Disabled', error: 'x'] } | { it == 'tool returned a failure result' }
+        'the HSM status'       | 'failed'    | { Map a -> [success: false, armCommand: 'armAway', status: 'disarmed', error: 'x'] } | { it == 'tool returned a failure result' }
         'failed after applying' | 'partial'  | { Map a -> [success: false, error: 'x', applied: ['darkMode']] }       | { it == 'tool returned a failure result' }
         'failed, none applied' | 'failed'    | { Map a -> [success: false, error: 'x', applied: []] }                 | { it == 'tool returned a failure result' }
         'validation throw'     | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }    | { it == 'validation refused the call' }
         'runtime throw'        | 'unknown'   | { Map a -> throw new IllegalStateException('hub said no') }            | { it == 'tool threw IllegalStateException' }
         'outcomeUnknown'       | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }         | { it == 'the hub did not confirm the write' }
+        'sent, unconfirmed'    | 'unknown'   | { Map a -> [success: true, armCommand: 'disarm', outcomeUnknown: true, status: 'disarmed'] } | { it == 'the hub did not confirm the write' }
+        'outcome unknown'      | 'unknown'   | { Map a -> [success: false, outcome: 'unknown', error: 'x'] }           | { it == 'the hub did not confirm the write' }
         'state readback error' | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }         | { it?.contains('resulting state failed') }
         'null result'          | 'unknown'   | { Map a -> null }                                                      | { it == 'tool returned no result' }
     }
@@ -138,6 +144,7 @@ class WriteAuditLogSpec extends ToolSpecBase {
         'validation throw'      | 'failed'    | { Map a -> throw new IllegalArgumentException('name is required') }
         'runtime throw'         | 'unknown'   | { Map a -> throw new IllegalStateException('hub said no') }
         'outcomeUnknown'        | 'unknown'   | { Map a -> [success: false, outcomeUnknown: true, error: 'x'] }
+        'outcome unknown'       | 'unknown'   | { Map a -> [success: false, outcome: 'unknown', error: 'x'] }
         'state readback error'  | 'unknown'   | { Map a -> [success: true, stateError: 'readback timed out'] }
     }
 
@@ -309,7 +316,26 @@ class WriteAuditLogSpec extends ToolSpecBase {
 
         and: 'hub_get_info lists both writes, newest first'
         ((script._mrtrRecentOperations() as List)*.tool as Set) == ['hub_create_variable', 'hub_call_rule'] as Set
-        (script._mrtrRecentOperations() as List).every { it.status == 'finished' && it.success == true }
+        (script._mrtrRecentOperations() as List).every { it.status == 'finished' && it.success == true && !it.containsKey('outcomeUnknown') }
+    }
+
+    def "recentWrites says when a sent write was partial and not confirmed"() {
+        given:
+        settingsMap.useGateways = false
+        script.metaClass.toolSetVariable = { Map a -> [success: true, partial: true, outcomeUnknown: true, note: 'sent'] }
+
+        when:
+        def sent = modernCall('hub_set_variable', [name: 'AuditVar', value: '1'])
+
+        then:
+        !sent.result.isError
+        writeRecords()[-1].details.outcome == 'partial'
+        with((script._mrtrRecentOperations() as List)[0]) {
+            status == 'finished'
+            success == true
+            outcomeUnknown == true
+            partial == true
+        }
     }
 
     def "a modern write refused on a later slice still leaves its finished record"() {

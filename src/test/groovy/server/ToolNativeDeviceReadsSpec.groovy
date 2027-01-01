@@ -6,7 +6,8 @@ import support.TestDevice
 import support.ToolSpecBase
 
 // Native device reads (libraries/mcp-devices-lib.groovy): allowlist gating before any fetch, hub_get_device
-// waitFor polling, numeric and credential values, hub_list_device_events row provenance, and its hoursBack window.
+// waitFor polling, numeric and credential values, hub_list_device_events row provenance, its hoursBack window and
+// its cursor pages in the recent, device-window, app and location modes.
 class ToolNativeDeviceReadsSpec extends ToolSpecBase {
     private Map nativeModel
 
@@ -367,17 +368,24 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         !waited.error
     }
 
-    // Real /device/eventsJson wire shapes: producedBy is one hub-rendered <a> (or bare text) and
-    // triggered is a <ul> of app links, each followed by the subscribed handler method.
+    // Real wire shapes: /device/eventsJson renders producedBy and triggered as HTML (triggered keeps each subscribed
+    // handler method), and /activity/events gives the same causes as fields, keyed by the event id.
     private static final String BUTTON_RULE_LINK = "<a href='/installedapp/configure/173' target='_blank' class='text-base'>Test Button: button 1 pushed</a>"
     private static final String BUTTON_TRIGGERED = "<ul class='pr-0 mb-0 -mx-2'><li class='pb-1'><a href='/installedapp/configure/173' target='_blank'>Test Button: button 1 pushed</a> (allHandlerX)</li><li>\n<a href='/installedapp/configure/62' target='_blank'>Maker API</a> (eventHandler)</li><li>\nUnknown app</li></ul>"
+    private static final Map RULE = [href: '/installedapp/configure/173', key: 'APP-173', label: 'Test Button: button 1 pushed']
 
-    private void registerEvents(List rows) {
-        hubGet.register('/device/eventsJson/10') { JsonOutput.toJson(rows) }
+    private static Map feedRow(id, String name, Map producer, List triggered = []) {
+        [id: id.toString(), time: 1798746529589L, device: 10, name: name, value: 'on', unit: null, type: null, oldest: false,
+         producer: producer == null ? null : producer + [copyright: 'Copyright 2026 Hubitat Inc. All Rights Reserved.'], requester: null, triggered: triggered]
     }
 
-    def 'command events keep the producing app as a structured producedBy'() {
-        given:
+    private void registerEvents(List rows, List feed = null) {
+        hubGet.register('/device/eventsJson/10') { JsonOutput.toJson(rows) }
+        if (feed != null) hubGet.register('/activity/events') { params -> JsonOutput.toJson([events: feed, more: false]) }
+    }
+
+    def 'command events, which the feed leaves out, name the producing app from the event page'() {
+        given: 'live: the feed has the switch event and not the command'
         fixture('selected')
         registerEvents([
             [id: 2, name: 'switch', value: 'on', unit: null, descriptionText: 'Lamp was turned on', source: 'DEVICE', type: 'digital',
@@ -386,7 +394,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
             [id: 1, name: 'command-on', value: null, unit: null, descriptionText: 'Command called: on()', source: 'DEVICE', type: 'command',
              date: '2026-09-23T07:20:37.300-0400', producedBy: BUTTON_RULE_LINK, triggered: '', isStateChange: false,
              physical: false, digital: false, deviceId: 10]
-        ])
+        ], [feedRow(2, 'switch', RULE)])
 
         when:
         def recent = script.toolGetDeviceEvents('10', 10)
@@ -399,6 +407,8 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         !recent.events[1].containsKey('triggered')
         recent.events[0].type == 'digital'
         recent.events[0].producedBy == [name: 'Test Button: button 1 pushed', appId: 173]
+        !recent.containsKey('provenanceError')
+        hubGet.calls.find { it.path == '/activity/events' }.params == [device: '10', attributes: 'all']
 
         and: 'the windowed branch maps rows through the same shape'
         windowed.count == 1
@@ -406,42 +416,138 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         windowed.events[0].type == 'command'
     }
 
-    def 'a button event lists the apps it fired in triggered and its producing device'() {
+    def 'a button event lists the apps it fired from the feed, each with the handler the event page names'() {
         given:
         fixture('selected')
         registerEvents([
             [id: 3, name: 'pushed', value: '1', unit: null, descriptionText: 'Test Button button 1 was pushed', source: 'DEVICE', type: 'physical',
              date: '2026-09-23T07:20:36.920-0400', producedBy: "<a href='/device/edit/10' target='_blank' class='text-base'>Test Button</a>",
              triggered: BUTTON_TRIGGERED, isStateChange: true, physical: false, digital: false, deviceId: 10]
-        ])
+        ], [feedRow(3, 'pushed', [href: '/device/edit/10', key: 'DEV-10', label: 'Test Button'],
+                    [[key: 'APP-173', label: RULE.label], [key: 'APP-62', label: 'Maker API'], [key: 'APP-4154', label: 'Unknown app']])])
 
         when:
         def event = script.toolGetDeviceEvents('10', 10).events[0]
 
-        then: 'device producers carry a string deviceId; anchorless list items keep their text'
+        then: 'device producers carry a string deviceId; an app the event page calls Unknown app keeps its appId'
         event.type == 'physical'
         event.producedBy == [name: 'Test Button', deviceId: '10']
         event.triggered == [
             [name: 'Test Button: button 1 pushed', appId: 173, handler: 'allHandlerX'],
             [name: 'Maker API', appId: 62, handler: 'eventHandler'],
-            [name: 'Unknown app']
+            [name: 'Unknown app', appId: 4154]
         ]
     }
 
-    def 'bare-text producers and unrecognized triggered markup are kept as text'() {
-        given:
-        fixture('selected')
-        registerEvents([
-            [name: 'command-push', value: null, descriptionText: 'Command called: push(1)', type: 'command',
-             date: '2026-09-23T07:20:36.000-0400', producedBy: 'Unknown app', triggered: '<div>Some <b>App</b> (handler)</div>']
-        ])
+    def 'the live feed and event page shapes join by event id'() {
+        given: 'answers captured from a hub for one device'
+        settingsMap.bypassDeviceAllowlist = true
+        hubGet.register('/device/fullJson/5') { JsonOutput.toJson([device: [id: 5, label: 'BAT_E2E_KEEP_Configuration_StandaloneSDK', currentStates: [:]]]) }
+        hubGet.register('/device/eventsJson/5') {
+            '[{"id":9,"name":"lanProbeAck","value":"idle","unit":null,"descriptionText":null,"source":"DEVICE","type":null,"date":"2026-12-31T14:48:49.589-0500","producedBy":"<a href=\'/device/edit/5\' target=\'_blank\' class=\'text-base\'>BAT_E2E_KEEP_Configuration_StandaloneSDK</a>","triggered":"","isStateChange":true,"physical":false,"digital":false,"deviceId":5}]'
+        }
+        hubGet.register('/activity/events') { params ->
+            '{"events":[{"id":"9","time":1798746529589,"device":5,"name":"lanProbeAck","value":"idle","unit":null,"type":null,"oldest":true,"producer":{"href":"/device/edit/5","key":"DEV-5","label":"BAT_E2E_KEEP_Configuration_StandaloneSDK","copyright":"Copyright 2026 Hubitat Inc. All Rights Reserved."},"requester":null,"triggered":[]}],"more":false}'
+        }
 
         when:
-        def event = script.toolGetDeviceEvents('10', 10).events[0]
+        Map result = script.toolGetDeviceEvents('5', 10)
 
         then:
-        event.producedBy == [name: 'Unknown app']
-        event.triggered == [[name: 'Some App (handler)']]
+        result.events == [[name: 'lanProbeAck', value: 'idle', unit: null, description: null, date: '2026-12-31T14:48:49.589-0500', isStateChange: true,
+                           producedBy: [name: 'BAT_E2E_KEEP_Configuration_StandaloneSDK', deviceId: '5']]]
+        !result.containsKey('provenanceError')
+    }
+
+    def 'the feed is read page by page only as far as the events returned need'() {
+        given: 'three rows; the feed holds the first on its first page and the second on its next'
+        fixture('selected')
+        List rows = (3..1).collect { [id: it, name: 'switch', value: 'on', descriptionText: "e${it}", date: '2026-09-23T07:00:00.000-0400'] }
+        registerEvents(rows)
+        Map first = feedRow(3, 'switch', RULE) + [time: 1790161200000L]  // the rows' own time
+        hubGet.register('/activity/events') { params ->
+            JsonOutput.toJson(params.before == null ? [events: [first], more: true] : [events: [feedRow(2, 'switch', [key: 'DEV-10', label: 'Lamp'])], more: true])
+        }
+
+        when:
+        def events = script.toolGetDeviceEvents('10', 2).events
+
+        then:
+        events*.producedBy == [[name: RULE.label, appId: 173], [name: 'Lamp', deviceId: '10']]
+        hubGet.calls.findAll { it.path == '/activity/events' }*.params == [[device: '10', attributes: 'all'], [device: '10', attributes: 'all', before: 1790161200000L, id: '3']]
+    }
+
+    def 'a feed that answers the same page again stops being read'() {
+        given:
+        fixture('selected')
+        registerEvents([[id: 7, name: 'switch', value: 'on', descriptionText: 'on', date: '2026-09-23T07:00:00.000-0400']])
+        int reads = 0
+        hubGet.register('/activity/events') { params ->
+            if (++reads > 5) throw new AssertionError('the feed kept being read')
+            JsonOutput.toJson([events: [feedRow(8, 'switch', RULE)], more: true])
+        }
+
+        when:
+        Map recent = script.toolGetDeviceEvents('10', 10)
+
+        then:
+        !recent.events[0].containsKey('producedBy') && !recent.containsKey('provenanceError')
+        hubGet.calls.count { it.path == '/activity/events' } == 2
+    }
+
+    def 'when the feed cannot be read the causes come from the event page and the result says why'() {
+        given:
+        fixture('selected')
+        registerEvents([[id: 9, name: 'switch', value: 'on', descriptionText: 'on', date: '2026-09-23T07:00:00.000-0400', producedBy: BUTTON_RULE_LINK, triggered: '']])
+        hubGet.register('/activity/events') { params -> throw new support.HubHttpException(500, 'Server Error') }
+
+        when:
+        Map recent = script.toolGetDeviceEvents('10', 10)
+        Map paged = script.toolGetDeviceEvents('10', 10, '')
+        Map windowed = script.toolGetDeviceHistory([deviceId: '10', since: '2026-09-23T06:00:00.000-0400'])
+
+        then:
+        [recent, paged, windowed].every { Map r ->
+            r.count == 1 && r.events[0].producedBy == [name: 'Test Button: button 1 pushed', appId: 173] &&
+                r.provenanceError == "The hub's activity feed could not be read: status code: 500, reason phrase: Server Error. producedBy and triggered come from the event page instead, which names an app the hub no longer has without its id. Retry for the ids."
+        }
+    }
+
+    def 'an event the feed leaves out takes its causes from the event page'() {
+        given: 'live: the feed left out command events and hub variable events with long values that the event page listed'
+        fixture('selected')
+        registerEvents([[id: 9, name: 'variable', value: 'x' * 954, descriptionText: 'set', date: '2026-09-23T07:00:00.000-0400',
+                         producedBy: "<a href='/device/edit/10' target='_blank' class='text-base'>Lamp</a>", triggered: BUTTON_TRIGGERED]])
+        hubGet.register('/activity/events') { params -> JsonOutput.toJson([events: [feedRow(8, 'variable', RULE)], more: false]) }
+
+        when:
+        Map recent = script.toolGetDeviceEvents('10', 10)
+
+        then:
+        recent.events[0].producedBy == [name: 'Lamp', deviceId: '10']
+        recent.events[0].triggered == [[name: 'Test Button: button 1 pushed', appId: 173, handler: 'allHandlerX'],
+                                       [name: 'Maker API', appId: 62, handler: 'eventHandler'], [name: 'Unknown app']]
+        !recent.containsKey('provenanceError')
+    }
+
+    def 'the feed stops being read once it is past an event it left out'() {
+        given: 'a long feed: one page newer than the event, then pages older than it'
+        fixture('selected')
+        registerEvents([[id: 9, name: 'variable', value: 'x' * 954, descriptionText: 'set', date: '2026-09-23T07:00:00.000-0400',
+                         producedBy: "<a href='/device/edit/10' target='_blank' class='text-base'>Lamp</a>", triggered: '']])
+        int reads = 0
+        hubGet.register('/activity/events') { params ->
+            reads++
+            long time = reads == 1 ? 1798746529589L : 1790000000000L - reads
+            JsonOutput.toJson([events: [feedRow(100 - reads, 'variable', RULE) + [time: time]], more: true])
+        }
+
+        when:
+        Map recent = script.toolGetDeviceEvents('10', 1)
+
+        then:
+        recent.events[0].producedBy == [name: 'Lamp', deviceId: '10']
+        reads == 2
     }
 
     def 'rows without provenance keep the base event shape'() {
@@ -564,5 +670,303 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         then:
         tool.inputSchema.properties.hoursBack.type == 'number'
         tool.description.contains('A command an app sends is not an event of that app')
+    }
+
+    // hub_list_device_events cursor: pages in every mode, a pinned first page, pages sized to the response, refusals.
+
+    // Five rows a minute apart, newest first, in the shape each endpoint returns.
+    private List eventRows(String mode, int n = 5, int textChars = 0) {
+        (1..n).collect { int i ->
+            String text = "event ${i}".toString() + ('x' * textChars)
+            Map row = [name: 'switch', value: i % 2 ? 'on' : 'off', descriptionText: text, date: ago(i)]
+            if (mode == 'location') row += [name: 'mode', unit: null, isStateChange: true, type: null]
+            if (mode in ['recent', 'device']) row += [unit: null, isStateChange: true, type: 'digital', producedBy: '', triggered: '', deviceId: 10]
+            row
+        }
+    }
+
+    private void serve(String mode, List rows) {
+        if (mode in ['recent', 'device']) {
+            fixture('selected')
+            hubGet.register('/device/eventsJson/10') { JsonOutput.toJson(rows) }
+        } else if (mode == 'app') {
+            script.metaClass.getAppByAppId = { Long id -> id == 974L ? [id: id] : null }
+            hubGet.register('/installedapp/eventsJson/974') { JsonOutput.toJson(rows) }
+        } else {
+            hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
+            hubGet.register('/hub/eventsJson') { '[]' }
+        }
+    }
+
+    private Map events(String mode, Map extra) {
+        switch (mode) {
+            case 'recent': return script.toolGetDeviceEvents('10', extra.limit, extra.cursor)
+            case 'device': return script.toolGetDeviceHistory([deviceId: '10', hoursBack: 1] + extra)
+            case 'app': return script.toolGetDeviceHistory([appId: 974, hoursBack: 1] + extra)
+            default: return script.toolGetDeviceHistory([hoursBack: 1] + extra)
+        }
+    }
+
+    private List follow(String mode, int limit) {
+        List pages = []
+        def cursor = ''
+        while (cursor != null) {
+            Map page = events(mode, [limit: limit, cursor: cursor])
+            pages << page
+            cursor = page.nextCursor
+            assert pages.size() < 50
+        }
+        pages
+    }
+
+    @Unroll
+    def 'cursor pages #mode events in order without gaps or repeats'() {
+        given:
+        serve(mode, eventRows(mode))
+
+        when:
+        List pages = follow(mode, 2)
+        Map whole = events(mode, [limit: 500])
+
+        then:
+        pages*.count == [2, 2, 1]
+        pages.every { it.matchedCount == 5 && !it.containsKey('truncated') }
+        pages[0].nextCursor ==~ /2@\d+\.1/
+        pages.collectMany { it.events } == whole.events
+        whole.events*.description == (1..5).collect { "event ${it}".toString() }
+        !whole.containsKey('nextCursor') && !whole.containsKey('matchedCount')
+
+        where:
+        mode << ['recent', 'device', 'app', 'location']
+    }
+
+    @Unroll
+    def 'later #mode pages leave out events that arrived after the first page'() {
+        given:
+        List rows = eventRows(mode)
+        serve(mode, rows)
+        Map first = events(mode, [limit: 2, cursor: ''])
+        // One newer event, and one more at the first page's newest time, arrive between pages.
+        Map late = rows[0] + [descriptionText: 'late', date: rows[0].date]
+        Map newer = rows[0] + [descriptionText: 'newer', date: new Date(script.now()).format("yyyy-MM-dd'T'HH:mm:ss.SSSZ")]
+        rows.add(0, late)
+        rows.add(0, newer)
+
+        when:
+        Map second = events(mode, [limit: 2, cursor: first.nextCursor])
+        Map third = events(mode, [limit: 2, cursor: second.nextCursor])
+
+        then:
+        (first.events + second.events + third.events)*.description == (1..5).collect { "event ${it}".toString() }
+        third.nextCursor == null
+        events(mode, [limit: 2, cursor: '']).events*.description == ['newer', 'late']
+
+        where:
+        mode << ['recent', 'device', 'app']
+    }
+
+    @Unroll
+    def 'a location page refuses to continue when a #kind event arrived at the first page newest time'() {
+        given: 'the newest location row and a hub row share a time'
+        List rows = eventRows('location')
+        List hubRows = [[name: 'systemStart', value: 'x', descriptionText: 'hub tie', date: rows[0].date]]
+        hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
+        hubGet.register('/hub/eventsJson') { JsonOutput.toJson(hubRows) }
+        Map first = events('location', [limit: 2, cursor: ''])
+        Map late = (kind == 'hub' ? hubRows[0] : rows[0]) + [descriptionText: 'late']
+        (kind == 'hub' ? hubRows : rows).add(0, late)
+
+        when:
+        Map second = events('location', [limit: 2, cursor: first.nextCursor])
+
+        then:
+        first.nextCursor ==~ /2@\d+\.2/
+        second.success == false
+        second.error == "An event arrived at the first page's newest time, so this page cannot continue it. Start again with cursor ''."
+        !second.containsKey('events')
+
+        where:
+        kind << ['hub', 'location']
+    }
+
+    @Unroll
+    def 'a location page refuses to continue when the hub events read #change'() {
+        given:
+        List rows = eventRows('location')
+        boolean hubOk = firstOk
+        hubGet.register('/logs/eventsJson') { JsonOutput.toJson(rows) }
+        hubGet.register('/hub/eventsJson') { if (!hubOk) throw new RuntimeException('boom'); '[]' }
+        Map first = events('location', [limit: 2, cursor: ''])
+        hubOk = !firstOk
+
+        when:
+        Map second = events('location', [limit: 2, cursor: first.nextCursor])
+        hubOk = firstOk
+        Map same = events('location', [limit: 2, cursor: first.nextCursor])
+
+        then:
+        first.nextCursor.endsWith('n') == !firstOk
+        second.success == false
+        second.error == "The hub's own events could be read on one page but not the other, so this page cannot continue it. Start again with cursor ''."
+        same.events*.description == ['event 3', 'event 4']
+        same.nextCursor.endsWith('n') == !firstOk
+
+        where:
+        change            | firstOk
+        'failed later'    | true
+        'recovered later' | false
+    }
+
+    @Unroll
+    def 'a #mode page that would not fit the response holds fewer rows and nextCursor continues'() {
+        given:
+        serve(mode, eventRows(mode, 30, 5000))
+
+        when:
+        List pages = follow(mode, 50)
+
+        then:
+        pages.size() > 1
+        pages[0].count < 30
+        pages.every { script._toolResultEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 2048 }
+        pages.collectMany { it.events }*.description == (1..30).collect { "event ${it}".toString() + ('x' * 5000) }
+        pages*.count.sum() == 30
+
+        where:
+        mode << ['recent', 'device', 'app', 'location']
+    }
+
+    @Unroll
+    def 'a full page of large events keeps every value whole when the page with its nextCursor fits (#chars chars)'() {
+        given: 'many events whose page fills the response to within a cursor of the limit'
+        List rows = eventRows('recent', 150, chars)
+        rows.each { it.value = it.descriptionText }
+        serve('recent', rows)
+
+        when:
+        List pages = follow('recent', 500)
+
+        then:
+        pages.size() > 1
+        pages.every { it.count > 1 && !it.containsKey('note') }
+        pages.every { script._toolResultEnvelopeBytes(it) <= script._responseSizeLimitBytes() - 2048 }
+        pages.collectMany { it.events }*.value == rows*.descriptionText
+        pages.collectMany { it.events }*.description == rows*.descriptionText
+
+        where:
+        chars << (900..940)
+    }
+
+    def 'one event too large for the response alone has its text cut and the paging goes on'() {
+        given:
+        serve('location', eventRows('location', 2, 150000))
+
+        when:
+        Map first = events('location', [limit: 10, cursor: ''])
+        Map second = events('location', [limit: 10, cursor: first.nextCursor])
+
+        then:
+        first.count == 1
+        first.events[0].description.length() == 200
+        first.note.contains('cut to 200 characters')
+        script._toolResultEnvelopeBytes(first) <= script._responseSizeLimitBytes()
+        second.count == 1 && second.events[0].description.startsWith('event 2')
+        second.nextCursor == null
+    }
+
+    @Unroll
+    def '#operation of a device the hub does not have returns the hub reason with the bypass on'() {
+        given: 'the live answer to /device/fullJson for a missing device'
+        settingsMap.bypassDeviceAllowlist = true
+        hubGet.register('/device/fullJson/99999999') { throw new support.HubHttpException(404, 'Not Found', '{"userMessage":"This device could not be found. Refresh the Devices list and try again."}') }
+
+        when:
+        Map result
+        switch (operation) {
+            case 'hub_get_device': result = script.toolGetDevice('99999999'); break
+            case 'recent events': result = script.toolGetDeviceEvents('99999999', 10, ''); break
+            default: result = script.toolGetDeviceHistory([deviceId: '99999999', hoursBack: 1])
+        }
+
+        then:
+        result.success == false
+        result.error == 'Device 99999999: This device could not be found. Refresh the Devices list and try again.'
+        result.note == 'Find device ids with hub_list_devices.'
+
+        where:
+        operation << ['hub_get_device', 'recent events', 'window events']
+    }
+
+    def 'a cursor past the rows left says so and returns no rows'() {
+        given:
+        serve('location', eventRows('location', 2))
+        Map first = events('location', [limit: 1, cursor: ''])
+
+        when:
+        Map past = events('location', [limit: 1, cursor: first.nextCursor.replaceFirst(/^1@/, '9@')])
+
+        then:
+        past.events == [] && past.count == 0 && past.matchedCount == 2
+        past.note.contains("Start again with cursor ''")
+        past.nextCursor == null
+    }
+
+    @Unroll
+    def 'a #mode call refuses cursor #cursor before any read'() {
+        given:
+        serve(mode, eventRows(mode))
+        hubGet.calls.clear()
+
+        when:
+        events(mode, [limit: 2, cursor: cursor])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("cursor must be '' for the first page or the nextCursor")
+        e.message.contains("Start again with cursor ''")
+        hubGet.calls.isEmpty()
+
+        where:
+        [mode, cursor] << [['recent', 'device', 'app', 'location'], ['2', 'abc', '2@x.1', '-1@5.1', 7, ' 2@5.1']].combinations()
+    }
+
+    @Unroll
+    def 'without a cursor a #mode read keeps its limit, truncated and matchedCount and has no nextCursor'() {
+        given:
+        serve(mode, eventRows(mode))
+
+        when:
+        Map result = events(mode, [limit: 2])
+
+        then:
+        result.count == 2 && result.truncated == true && result.matchedCount == 5
+        !result.containsKey('nextCursor')
+
+        where:
+        mode << ['recent', 'device', 'app', 'location']
+    }
+
+    @Unroll
+    def 'dispatch pages #mode events and refuses a bad cursor as isError (useGateways=#useGateways)'() {
+        given:
+        settingsMap.useGateways = useGateways
+        serve(mode, eventRows(mode))
+        settingsMap.bypassDeviceAllowlist = true
+        Map scope = mode == 'location' ? [hoursBack: 1] : [deviceId: '10']
+
+        when:
+        def first = mcpDriver.parseInner(mcpDriver.callTool('hub_list_device_events', scope + [limit: 3, cursor: '']))
+        def second = mcpDriver.parseInner(mcpDriver.callTool('hub_list_device_events', scope + [limit: 3, cursor: first.nextCursor]))
+        def bad = mcpDriver.callTool('hub_list_device_events', scope + [cursor: 'abc'])
+
+        then:
+        first.count == 3 && first.nextCursor
+        second.count == 2 && second.nextCursor == null
+        (first.events + second.events)*.description == (1..5).collect { "event ${it}".toString() }
+        bad.result.isError == true
+        mcpDriver.parseInner(bad).error.contains("cursor must be ''")
+
+        where:
+        [mode, useGateways] << [['location', 'recent'], [true, false]].combinations()
     }
 }

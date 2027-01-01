@@ -108,6 +108,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         inner.note.contains(listCall)
         inner.note.contains('duplicate')
         !inner.note.contains('syntax')
+        inner.outcomeUnknown == true
 
         where:
         tool                 | listCall             | useGateways
@@ -133,6 +134,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('<html>')
         result.note.contains('hub_list_drivers')
         result.note.contains('duplicate')
+        result.outcomeUnknown == true
     }
 
     @spock.lang.Unroll
@@ -150,6 +152,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error == "Driver installation failed: ${expected}".toString()
         result.note == 'Fix the source and retry.'
         !result.containsKey('retryable')
+        !result.containsKey('outcomeUnknown')
         hubGet.calls.isEmpty()
 
         where:
@@ -1709,6 +1712,27 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.installs[1].note != null
         result.installs[1].note == 'Fix the source and retry.'
         result.installs[1].lastBackup != null
+        !result.installs[1].containsKey('outcomeUnknown')
+    }
+
+    def "a bulk driver entry whose save may have landed says so with outcomeUnknown"() {
+        given:
+        enableWrite()
+        def callNum = 0
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
+            if (++callNum == 2) throw new RuntimeException('Read timed out')
+            [success: true, id: 9500 + callNum, version: 1]
+        }
+
+        when:
+        def result = script.toolCreateDriver([installs: [[source: 'metadata { name "a" }'], [source: 'metadata { name "b" }']], confirm: true])
+
+        then:
+        result.installs[0].success == true
+        !result.installs[0].containsKey('outcomeUnknown')
+        result.installs[1].success == false
+        result.installs[1].outcomeUnknown == true
+        result.installs[1].note.contains('hub_list_drivers')
     }
 
     @spock.lang.Unroll
@@ -2032,6 +2056,30 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         label        | answer
         'a timeout'  | { -> throw new SocketTimeoutException('Read timed out') }
         'empty body' | { -> '' }
+        'HTML body'  | { -> '<html>restarting</html>' }
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_app oauth failure notes name neither the app's source nor Hub Security (#label)"() {
+        given:
+        enableWrite()
+        hubGet.register('/app/updateOAuth') { params -> answer() }
+
+        when:
+        def result = script.toolUpdateAppCode([appId: '60', oauth: [clientId: 'c', clientSecret: 's'], confirm: true])
+
+        then:
+        result.success == false
+        result.note.contains(expected)
+        !result.note.contains('declare')
+        !result.note.contains('Hub Security')
+
+        where:
+        label                | answer                                                          | expected
+        'a hub error'        | { -> '{"success":false,"message":"App type not found"}' }      | 'If the hub did not find the app, get its ID from'
+        'no success flag'    | { -> '{"success":false}' }                                      | "Check the app's OAuth settings on its code page"
+        'an HTML body'       | { -> '<html>restarting</html>' }                                | 'may have landed'
+        'a lost connection'  | { -> throw new SocketTimeoutException('Read timed out') }       | 'may have landed'
     }
 
     def "hub_update_app oauth-only on an app the hub does not have says so and claims no update"() {
@@ -2137,6 +2185,21 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         why                       | answer
         'the list read fails'     | { -> throw new RuntimeException('timeout') }
         'the app code is renamed' | { -> '[{"id":178,"namespace":"mcp","name":"Renamed"}]' }
+    }
+
+    def "hub_update_app with Developer Mode on changes OAuth when its own class id cannot be resolved"() {
+        given:
+        enableWrite()
+        settingsMap.enableDeveloperMode = true
+        hubGet.register('/hub2/userAppTypes') { params -> throw new RuntimeException('HTTP 500') }
+        hubGet.register('/app/updateOAuth') { params -> '{"success":true,"clientId":"c","clientSecret":"s"}' }
+
+        when:
+        def result = script.toolUpdateAppCode([appId: '42', oauth: [enabled: true, clientId: 'c', clientSecret: 's'], confirm: true])
+
+        then:
+        result.success == true
+        hubGet.calls.any { it.path == '/app/updateOAuth' }
     }
 
     @spock.lang.Unroll
@@ -2620,6 +2683,25 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Empty response from /app/saveOrUpdateJson')
         result.error.contains('verify')
+        result.outcomeUnknown == true
+        result.note == "The update may or may not have landed. Compare the version with hub_get_source(type='app', id=80) before retrying; it was 1."
+    }
+
+    def "hub_update_app whose save throws is unknown and says to read the app before retrying"() {
+        given:
+        enableWrite()
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 1, "source": "old"}' }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolUpdateAppCode([appId: '80', source: 'new', confirm: true])
+
+        then:
+        result.success == false
+        result.error == 'App update failed: Read timed out'
+        result.outcomeUnknown == true
+        result.note == "The update may or may not have landed. Compare the version with hub_get_source(type='app', id=80) before retrying; it was 1."
     }
 
     def "hub_update_app fails closed when the hub echoes success for a DIFFERENT id (duplicate-save signature)"() {
@@ -2643,6 +2725,10 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('duplicate')
         result.error.contains('999')
         result.error.contains('50')
+
+        and: 'the hub saved code somewhere, so the outcome is unknown rather than a definite refusal'
+        result.outcomeUnknown == true
+        !result.note.contains('syntax')
     }
 
     def "hub_update_app failure with neither message nor errorMessage still returns a concrete error"() {
@@ -2663,6 +2749,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('hub response lacked success=true')
         result.error.contains('foo')
+        !result.containsKey('outcomeUnknown')
     }
 
     def "hub_update_app reports failure on an unexpected response shape (hub returned a list)"() {
@@ -2680,6 +2767,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('Unexpected response shape')
+        result.outcomeUnknown == true
     }
 
     def "hub_update_app rejects bulk-mode args (updates[] not supported on apps)"() {
@@ -2864,6 +2952,27 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         and: 'nothing landed, so that batch is a plain failure'
         !noneInstalled.containsKey('partial')
         script._writeOutcome(noneInstalled).outcome == 'failed'
+    }
+
+    def "a bulk driver write whose only entry may have saved is unknown in the write log, not failed"() {
+        given: 'every save reply is a non-JSON body'
+        enableWrite()
+        hubGet.register('/driver/ajax/code') { params -> '{"status": "ok", "version": 4, "source": "old"}' }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 ->
+            [_unparseable: true, message: "hub returned a non-JSON body from ${path}: <html>".toString()] }
+
+        when:
+        def installed = script.toolCreateDriver([installs: [[source: 'a']], confirm: true])
+        def updated = script.toolUpdateDriverCode([confirm: true, updates: [[driverId: '55', source: 'new']]])
+
+        then:
+        installed.installs[0].outcomeUnknown == true
+        installed.success == false && installed.outcomeUnknown == true
+        updated.updates[0].outcomeUnknown == true
+        updated.success == false && updated.outcomeUnknown == true
+        script._writeOutcome(installed).outcome == 'unknown'
+        script._writeOutcome(updated).outcome == 'unknown'
     }
 
     def "a stale lock on the server's own app is a conflict before any post, not a confirmed save"() {
@@ -3989,6 +4098,10 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('bad code')
         result.message.contains('Check the live source') && result.message.contains('hub_get_backup')
         backupIndex.containsKey('driver_88')
+
+        and: 'a JSON refusal is definite'
+        !result.containsKey('outcomeUnknown')
+        script._writeOutcome(result).outcome == 'failed'
     }
 
     @spock.lang.Unroll
@@ -4048,6 +4161,41 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('Empty response from /app/saveOrUpdateJson')
         result.message.contains('Check the live source') && result.message.contains('hub_get_backup')
         backupIndex.containsKey('app_99')
+
+        and: 'the restore may have landed, so the result and the write log say unknown'
+        result.outcomeUnknown == true
+        script._writeOutcome(result).outcome == 'unknown'
+    }
+
+    def "hub_restore_backup whose save POST throws is unknown; a failure before the POST is not"() {
+        given:
+        enableWrite()
+        backupIndex = [
+            'app_99': [type: 'app', id: '99', fileName: 'mcp-backup-app-99.groovy',
+                       version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]
+        ]
+        stubSourceFiles([(backupIndex.values().first().fileName.toString()): 'old source v4'.getBytes('UTF-8')])
+        int reads = 0
+        Integer failAt = null
+        hubGet.register('/app/ajax/code') { params ->
+            reads++
+            if (failAt != null && reads == failAt) throw new RuntimeException('connection refused')
+            '{"status": "ok", "version": 9, "source": "current source on hub"}'
+        }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new RuntimeException('Read timed out') }
+
+        when: 'the second restore fails on its version read, the last read before the save'
+        def sent = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+        failAt = reads * 2
+        def unsent = script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then:
+        sent.success == false
+        sent.error == 'Restore failed: Read timed out'
+        sent.outcomeUnknown == true
+        unsent.success == false
+        unsent.error == 'Restore failed: connection refused'
+        !unsent.containsKey('outcomeUnknown')
     }
 
     def "hub_restore_backup self-restore treats an empty response as assumed success and stashes lastSelfDeploy"() {
@@ -4080,8 +4228,62 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         and: 'the lastSelfDeploy stash records the restore outcome for a follow-up read'
         atomicStateMap.lastSelfDeploy?.success == true
         atomicStateMap.lastSelfDeploy.assumed == true
+
+        and: 'the record can be settled against the App Code row, like an update'
+        atomicStateMap.lastSelfDeploy.status == 'saving'
+        atomicStateMap.lastSelfDeploy.startedVersion == 9
+        atomicStateMap.lastSelfDeploy.appId == '1'
         atomicStateMap.lastSelfDeploy.sourceMode == 'restore'
         atomicStateMap.lastSelfDeploy.error == null
+    }
+
+    def "hub_restore_backup self-restore records outcomeUnknown in lastSelfDeploy unless the hub refused in JSON (#label)"() {
+        given:
+        enableWrite()
+        backupIndex = [
+            'app_1': [type: 'app', id: '1', fileName: 'mcp-backup-app-1.groovy',
+                      version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]
+        ]
+        script.metaClass._resolveSelfAppClassId = { -> null }
+        stubSourceFiles([(backupIndex.values().first().fileName.toString()): 'self backup source'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "version": 9, "source": "current self source"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> reply.call() }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'app_1', confirm: true])
+
+        then:
+        result.success == false
+        atomicStateMap.lastSelfDeploy.success == false
+        atomicStateMap.lastSelfDeploy.containsKey('outcomeUnknown') == unknown
+        (atomicStateMap.lastSelfDeploy.outcomeUnknown == true) == unknown
+
+        where:
+        label          | reply                                                              | unknown
+        'non-JSON'     | { -> [_unparseable: true, message: 'hub returned a non-JSON body: <html>'] } | true
+        'save throws'  | { -> throw new RuntimeException('Read timed out') }               | true
+        'JSON refusal' | { -> [success: false, message: 'compile error'] }                  | false
+    }
+
+    def "hub_restore_backup self-restore is not recorded as still saving when no starting version could be read"() {
+        given: 'without one the record could never be settled'
+        enableWrite()
+        backupIndex = [
+            'app_1': [type: 'app', id: '1', fileName: 'mcp-backup-app-1.groovy',
+                      version: 4, timestamp: 1_234_000_000_000L, sourceLength: 50]
+        ]
+        script.metaClass._resolveSelfAppClassId = { -> null }
+        stubSourceFiles([(backupIndex.values().first().fileName.toString()): 'self backup source'.getBytes('UTF-8')])
+        hubGet.register('/app/ajax/code') { params -> '{"status": "ok", "source": "current self source"}' }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> null }
+
+        when:
+        script.toolRestoreItemBackup([backupKey: 'app_1', confirm: true])
+
+        then:
+        atomicStateMap.lastSelfDeploy.assumed == true
+        !atomicStateMap.lastSelfDeploy.containsKey('status')
+        !atomicStateMap.lastSelfDeploy.containsKey('startedVersion')
     }
 
     def "hub_restore_backup fails closed when the hub echoes success for a DIFFERENT id (duplicate-save signature)"() {
@@ -4110,6 +4312,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.error.contains('777')
         result.error.contains('99')
         backupIndex.containsKey('app_99')
+        result.outcomeUnknown == true
     }
 
     def "hub_restore_backup self-restore is detected via the Apps Code CLASS id (the real CI deploy path), not just the instance id"() {
@@ -5109,6 +5312,7 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         result.success == false
         result.error.contains('Connection refused')
         atomicStateMap.lastSelfDeploy.success == false
+        atomicStateMap.lastSelfDeploy.outcomeUnknown == true
         !atomicStateMap.lastSelfDeploy.containsKey('status')
     }
 
@@ -5132,10 +5336,12 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         then:
         result.success == false
         result.error.contains('non-JSON body')
+        result.outcomeUnknown == true
 
         and: 'the stash records the failure with the sentinel message, not an assumed success'
         atomicStateMap.lastSelfDeploy?.success == false
         atomicStateMap.lastSelfDeploy.error.contains('non-JSON body')
+        atomicStateMap.lastSelfDeploy.outcomeUnknown == true
         !atomicStateMap.lastSelfDeploy.containsKey('assumed')
     }
 

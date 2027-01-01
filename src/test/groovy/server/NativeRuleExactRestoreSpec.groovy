@@ -126,6 +126,25 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         ['0': ['4', 'AND']] | false
     }
 
+    def "a backup with an open repeat, taken before Rule Machine drew its new row, restores and names the block"() {
+        given: "live: the editor's Done stores a row without quick, which the next drawing adds"
+        Map payload = new JsonSlurper().parseText(snapshot.nativeExport) as Map
+        Map state = payload.appData['42'].state
+        state.actions['1'] = [method: 'getRepeat', delay: '0:05:00', indent: '']
+        state.inRepeat = true
+        snapshot.nativeExport = JsonOutput.toJson(payload)
+        Closure rebuild = child.rebuild
+        child.rebuild = { rebuild(); child.backing.actions['1'].quick = false }
+
+        when:
+        def result = restore()
+
+        then:
+        result.success
+        result.structuralIssues == ['Rule Machine shows a repeat still open: it needs END-REP']
+        result.note.startsWith('The restored rule is unfinished')
+    }
+
     @spock.lang.Unroll
     def 'a backup with #what is refused before anything is written'() {
         given:
@@ -146,7 +165,6 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         what                             | named                 | change
         "an IF's expression half built"  | 'Native expression 8' | { Map state ->
             state.actions = ['1': [method: 'getIfThen', rule: '8'], '2': [method: 'getEndIf']]; state.actionList = ['1', '2']; state.eval['8'] = ['4', 'AND'] }
-        'a repeat block left open'       | 'A repeat block remains open' | { Map state -> state.inRepeat = true }
     }
 
     def 'a blank time setting is restored through the settings page, which the hub accepts empty'() {
@@ -679,7 +697,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         String nativeExport = JsonOutput.toJson(payload)
         snapshot = preEdit ? script._rmBuildNativeEditSnapshot(42, 'pre-document-update', nativeExport).snapshot :
             snapshot + [appType: 'button_rule', nativeExport: nativeExport]
-        script.metaClass.getAppByAppId = { Long id -> id == 42L ? null : [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
+        script.metaClass.getAppByAppId = { Long id -> id == 42L || calls.forced ? null : [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
         script.metaClass._naCreateButtonRule = { Map args -> calls.created << args; [success: true, appId: 43L, appType: 'button_rule'] }
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 -> calls.forced << path; [status: 302] }
         hubGet.register('/installedapp/configure/json/42') { q -> throw new IOException('status code: 404, reason phrase: Not Found') }
@@ -699,7 +717,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         given:
         deletedButtonRule(true)
         script.metaClass.getAppByAppId = { Long id -> [id: id, parentAppId: 28L, appType: [namespace: 'hubitat', name: nativeType]] }
-        script.metaClass.toolImportNativeApp = { Map args -> throw new AssertionError('the App Cloner was asked for a copy') }
+        script.metaClass.toolImportNativeApp = { Map args -> throw new AssertionError('a copy was asked for') }
 
         when:
         def result = script.toolRestoreItemBackup([backupKey: 'rm-rule_42_x', confirm: true, preserveRuleId: !newId])
@@ -722,7 +740,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         def result = restoreButtonRule()
 
         then:
-        calls.created == [[controllerId: '28', buttonNumber: '1', event: 'pushed', protectedBackupKey: 'rm-rule_42_x']]
+        calls.created == [[controllerId: 28L, buttonNumber: 1, event: 'pushed', protectedBackupKey: 'rm-rule_42_x']]
         events[0] == ['undo', true, 'rm-rule_42_x']
         calls.forced.isEmpty()
         result.success == true
@@ -747,7 +765,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.partial == false
+        !result.containsKey('partial')
         result.error.contains('differ from recovery')
         !result.containsKey('ruleId')
         calls.forced == ['/installedapp/forcedelete/43/quiet']
@@ -763,7 +781,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error == 'the picker does not offer button 1'
+        result.error == 'Button Controller 28 did not create the rule again: the picker does not offer button 1'
         result.originalRuleId == 42
         events.isEmpty()
         calls.forced.isEmpty()
@@ -779,7 +797,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
 
         then:
         result.success == false
-        result.error.startsWith('Button Controller 28, which held Button Rule 42, no longer exists, so nothing was created.')
+        result.error == 'Button Rule 42 belonged to Button Controller 28, which no longer exists. Nothing was created.'
         calls.created.isEmpty()
         events.isEmpty()
     }

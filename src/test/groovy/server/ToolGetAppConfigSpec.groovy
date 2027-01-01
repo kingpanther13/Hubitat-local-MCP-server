@@ -19,6 +19,8 @@ import support.ToolSpecBase
  *  - includeSettings=true: settings key populated
  *  - includeStatus=true: appState, eventSubscriptions and scheduledJobs from the one App Status read,
  *    credential-named appState values masked; a failed status read leaves the page read standing
+ *  - childAppGroups, and config (with configStatus) of a Climate Scheduler app: a failed read
+ *    leaves a note, and past the response limit they are left out first
  *  - summary=true: identity-only fast path via /installedapp/json (pass-through + namespace + error paths)
  *  - Empty hub response: returns success=false
  *  - Unknown appId (hub returns {app:null}): 'missing app' fingerprint, success=false
@@ -364,9 +366,9 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         linked.page.hrefs == [[page: 'onMeansPage', title: 'Select Means to Activate Lights', description: 'Motion active'],
-                              [page: 'offMeansPage', title: 'Select Means to Turn Off Lights'],
+                              [page: 'offMeansPage', title: 'Select Means to Turn Off Lights', description: 'Click to set'],
                               [url: 'https://docs.example/lights', title: 'Documentation'],
-                              [url: 'https://docs.example/help', title: 'Help']]
+                              [url: 'https://docs.example/help', title: 'Help', description: 'Click to show']]
         linked.page.sections[0].paragraphs == ['Set up Automation for the Lights in a Room']
         !unlinked.page.containsKey('hrefs')
     }
@@ -515,8 +517,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def result = script.toolGetAppConfig([appId: 35])
 
         then:
-        result.unsupported == ['Native element: app']
-        !result.controls.any { it.kind == 'create_child' }
+        result.unsupported == [[label: 'app', reason: 'A form cannot drive this page element.']]
+        !allControls(result).any { it.kind == 'create_child' }
     }
 
     def "appType.menu is null when the app type declares no menu"() {
@@ -1083,7 +1085,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         !JsonOutput.toJson(result).contains('QTOK9')
-        result.controls.find { it.name == 'localVars' }.title.contains('?token=***redacted (password)***')
+        allControls(result).find { it.name == 'localVars' }.title.contains('?token=***redacted (password)***')
     }
 
     // Live (C-7): the rule page's locals table also rides in a control's title as HTML, and the page prints it whether
@@ -1109,7 +1111,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         then:
         !text.contains('e2e-cookie-value')
         result.page.sections[0].paragraphs == ['NameTypeValuePrivate BooleanBooleantrue%value%Value0e2eSessionCookieString***redacted (password)***']
-        result.controls.find { it.name == 'localVars' }.title.endsWith('e2eSessionCookieString***redacted (password)***')
+        allControls(result).find { it.name == 'localVars' }.title.endsWith('e2eSessionCookieString***redacted (password)***')
 
         where:
         withStatus << [false, true]
@@ -1125,6 +1127,52 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         script.metaClass._nrState = { Long id -> [:] }
         script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> locals }] as Expando }
         [:]
+    }
+
+    // Live: with Hide access tokens on, the token stayed in the title, which is a key of the buttons map.
+    @spock.lang.Unroll
+    def "an access token in a plain button's title is hidden through dispatch (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        settingsMap.redactAccessTokens = true
+        pageWithLocals(script.buttonLink('1.0.false', 'x', '', 'doAct', 'Send GET to: http://h/api?access_token=TITLETOK9', '15px'), [:])
+
+        when:
+        def response = mcpDriver.callTool('hub_get_app_config', [appId: 35])
+
+        then:
+        mcpDriver.parseInner(response).buttons == ['Send GET to: http://h/api?access_token=***redacted (access token)***': ['1.0.false||doAct']]
+        !response.toString().contains('TITLETOK9')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "includeHtml returns the page's HTML with a stored password and a credential-named local masked (useGateways=#useGateways)"() {
+        given: 'the page prints the password fully escaped, with only some characters escaped, with a letter as a number, and as it is'
+        settingsMap.useGateways = useGateways
+        settingsMap.enableRead = true
+        String secret = "a&b<c\"d'e"
+        String html = "<b onclick=\"x()\">pw a&amp;b&lt;c&quot;d&#39;e and ${secret} and a&amp;b&lt;c\"d'e and a&#x26;&#98;&lt;c\"d'e, local HUNTER2LOCAL</b>"
+        def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'], [element: 'paragraph', description: html]]]]
+        hubGet.register('/installedapp/configure/json/35') { params ->
+            makeAppConfigJson([configPage: [name: 'mainPage', title: 'Rule', install: true, refreshInterval: null, sections: sections], settings: [pw: secret]])
+        }
+        registerAppStatus([[name: 'paused', value: false]])
+        script.metaClass._nrState = { Long id -> [:] }
+        script.metaClass._nrHandle = { Long id -> [getAllLocalVars: { -> [apiKey: [type: 'string', value: 'HUNTER2LOCAL']] }] as Expando }
+
+        when:
+        String kept = mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: 35, includeHtml: true])).page.sections[0].paragraphs[0]
+        String plain = mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: 35])).page.sections[0].paragraphs[0]
+
+        then:
+        kept == '<b onclick="x()">pw ' + (['***redacted (password)***'] * 4).join(' and ') + ', local ***redacted (password)***</b>'
+        !plain.contains('<b') && !plain.contains('HUNTER2LOCAL')
+
+        where:
+        useGateways << [true, false]
     }
 
     // Live: a local named accessToken was masked in hub_get_rule but printed in clear in this page's locals table.
@@ -1589,7 +1637,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.page.name == 'tempPage0'
         result.page.hrefs[0].page == 'tempPage'
         result.page.hrefs[0].title == 'Open ***redacted (password)***'
-        result.controls == null || !JsonOutput.toJson(result.controls*.name).contains('redacted')
+        result.controls == null || !JsonOutput.toJson(allControls(result)*.name).contains('redacted')
 
         where:
         flags << [[:], [includeStatus: true], [includeSettings: true]]
@@ -1606,7 +1654,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         }
 
         when:
-        def control = script.toolGetAppConfig([appId: 35]).controls.find { it.name == 'temperatureSensor' }
+        def control = allControls(script.toolGetAppConfig([appId: 35])).find { it.name == 'temperatureSensor' }
 
         then:
         control.controlId == 'temperatureSensor||'
@@ -1645,11 +1693,12 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def sections = [[title: '', input: [], body: [[element: 'input', name: 'pw', type: 'password', title: 'Password'],
             [element: 'input', name: 'pinCode', type: 'text', title: 'PIN'],
             [element: 'input', name: 'preset', type: 'enum', title: 'Preset', options: [[pw1: 'First'], [pw2: 'Second']]],
+            [element: 'input', name: 'gone', type: 'enum', title: 'No longer offered', options: ['a', 'b']],
             [element: 'input', name: 'lights', type: 'capability.switch', title: 'Lights', multiple: true],
             [element: 'paragraph', description: 'PIN 13 and pw1 set']]]]
         hubGet.register('/installedapp/configure/json/35') { params ->
             userAppConfigJson([configPage: [name: 'mainPage', title: 'App', install: true, refreshInterval: null, sections: sections],
-                               settings: [pw: 'pw1', pinCode: '13', preset: 'pw1', lights: ['13': 'Porch']]])
+                               settings: [pw: 'pw1', pinCode: '13', preset: 'pw1', gone: 'pw1', lights: ['13': 'Porch']]])
         }
 
         when:
@@ -1660,6 +1709,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.page.sections[0].paragraphs == ['PIN ***redacted (password)*** and ***redacted (password)*** set']
         inputs.preset.value == 'pw1'
         inputs.preset.options*.value == ['pw1', 'pw2']
+        inputs.gone.value == '***redacted (password)***'
         inputs.lights.value == ['13']
         inputs.lights.selected == [[value: '13', label: 'Porch']]
     }
@@ -1775,6 +1825,179 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         then:
         rows.find { it.name == 'loginField' }.value == '***redacted (password)***'
         rows.find { it.name == 'greeting' }.value == 'hello'
+    }
+
+    private Map stateRead(List rows, Map args) {
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/statusJson/35') { params ->
+            JsonOutput.toJson([installedApp: [id: 35, label: 'Piston'], appSettings: [], eventSubscriptions: [], scheduledJobs: [], appState: rows])
+        }
+        script.toolGetAppConfig([appId: 35] + args)
+    }
+
+    def "stateKeys returns the stored entry when the names it does not find would fill the response"() {
+        when:
+        def result = stateRead([[name: 'present', value: 'ok']], [stateKeys: ['present'] + (1..1600).collect { "missing${it}".padRight(64, 'x') }])
+
+        then:
+        result.appState == [[name: 'present', value: 'ok']]
+        result.stateKeysNotFound.size() == 100
+        result.stateKeysNotFoundTotal == 1600
+        script._responseFitsSizeLimits(result, 0)
+    }
+
+    def "stateKeys reads the named entries alone, masked, and names the ones the app does not store"() {
+        when:
+        def result = stateRead([[name: 'small', value: [a: 1]], [name: 'mqttPassword', value: 'hunter22secret'], [name: 'other', value: 'no']], [stateKeys: ['mqttPassword', 'small', 'nope']])
+
+        then:
+        result.success
+        result.appLabel == 'Piston'
+        result.appState == [[name: 'mqttPassword', value: '***redacted (password)***', redacted: true], [name: 'small', value: [a: 1]]]
+        result.stateKeysNotFound == ['nope']
+        result.statusRedactionNote.contains('Hide passwords')
+        !result.containsKey('nextCursor')
+        !result.containsKey('page')
+        !hubGet.calls.any { it.path.startsWith('/installedapp/configure') }
+    }
+
+    @spock.lang.Unroll
+    def "a #kind state value too long for one response comes in parts that join to the stored value"() {
+        given:
+        script.metaClass._responseSizeLimitBytes = { -> 9000 }
+        List rows = [[name: 'first', value: 1], [name: 'piston', value: value], [name: 'last', value: 2]]
+        List seen = []
+        String joined = ''
+        def cursor = null
+
+        when:
+        for (int i = 0; i < 40; i++) {
+            Map read = stateRead(rows, [stateKeys: ['first', 'piston', 'last']] + (cursor == null ? [:] : [cursor: cursor]))
+            assert read.success && script._toolResultEnvelopeBytes(read) <= 9000
+            read.appState.each { row ->
+                seen << row.name
+                if (row.valuePart != null) { assert row.valueOffset == joined.length() && row.valueFormat == format; joined += row.valuePart }
+            }
+            cursor = read.nextCursor
+            if (cursor == null) break
+        }
+
+        then:
+        cursor == null
+        seen.unique() == ['first', 'piston', 'last']
+        seen.size() >= 3
+        (format == 'json' ? new groovy.json.JsonSlurper().parseText(joined) : joined) == value
+
+        where:
+        kind   | format | value
+        'text' | 'text' | ('a "q" \\ \n \uD83D\uDE00' * 900)
+        'map'  | 'json' | [chunks: (1..20).collect { [id: it, text: 'say "hi" ' * 150] }]
+    }
+
+    def "a cursor keeps its place when the app drops an entry between two reads"() {
+        given:
+        script.metaClass._responseSizeLimitBytes = { -> 9000 }
+        List keys = ['first', 'piston', 'last']
+        List rows = [[name: 'first', value: 1], [name: 'piston', value: 'x' * 9000], [name: 'last', value: 2]]
+        def opened = stateRead(rows, [stateKeys: keys])
+
+        when: 'the entry already read is gone'
+        def next = stateRead(rows.drop(1), [stateKeys: keys, cursor: opened.nextCursor])
+
+        then:
+        opened.nextCursor == '1:0:0'
+        next.appState*.name == ['piston']
+        next.stateKeysNotFound == ['first']
+
+        when: 'the entry being read is gone'
+        def gone = stateRead([rows[2]], [stateKeys: keys, cursor: next.nextCursor])
+
+        then:
+        !gone.success
+        gone.error.contains('changed piston')
+
+        when: 'the entry after it is gone'
+        def end = stateRead(rows.take(2), [stateKeys: keys, cursor: next.nextCursor])
+
+        then:
+        end.appState*.name == ['piston']
+        !end.containsKey('nextCursor')
+    }
+
+    def "no part of a long value cuts through a masked access token"() {
+        given: 'masked tokens so close together that most cuts would hit one'
+        script.metaClass._responseSizeLimitBytes = { -> 9000 }
+        settingsMap.redactAccessTokens = true
+        List rows = [[name: 'urls', value: (1..900).collect { "/a?access_token=secret${it}&n=${it}" }.join(' ')]]
+        String joined = ''
+        def cursor = null
+        int parts = 0
+
+        when: 'each part is sent through the masking every response gets'
+        while (parts++ < 60) {
+            Map read = script._redactAccessTokens(stateRead(rows, [stateKeys: ['urls']] + (cursor == null ? [:] : [cursor: cursor])))
+            assert read.appState[0].valueOffset == joined.length()
+            joined += read.appState[0].valuePart
+            cursor = read.nextCursor
+            if (cursor == null) break
+        }
+
+        then:
+        parts > 5
+        joined == (1..900).collect { "/a?access_token=***redacted (access token)***&n=${it}" }.join(' ')
+    }
+
+    def "a state value that changed between two parts is refused instead of joined"() {
+        given:
+        script.metaClass._responseSizeLimitBytes = { -> 9000 }
+        String cursor = stateRead([[name: 'piston', value: 'x' * 20000]], [stateKeys: ['piston']]).nextCursor
+
+        when:
+        def result = stateRead([[name: 'piston', value: 'y' * 20000]], [stateKeys: ['piston'], cursor: cursor])
+
+        then:
+        !result.success
+        result.error.contains('changed piston')
+        result.note.contains('start again without cursor')
+    }
+
+    def "stateKeys fails when the app stores none of the names or its status cannot be read"() {
+        expect:
+        with(stateRead([[name: 'a', value: 1]], [stateKeys: ['nope']])) { !success; error.contains('no entry named nope') }
+
+        when: 'the hub answers for an id it has no app for'
+        hubGet.register('/installedapp/statusJson/35') { params -> '{}' }
+        def missing = script.toolGetAppConfig([appId: 35, stateKeys: ['a']])
+
+        then:
+        !missing.success
+        missing.error == 'The hub returned no stored state for app 35: it may not exist'
+
+        when:
+        hubGet.register('/installedapp/statusJson/35') { params -> throw new IOException('hub busy') }
+        def unread = script.toolGetAppConfig([appId: 35, stateKeys: ['a']])
+
+        then:
+        !unread.success
+        unread.error.contains('hub busy')
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_app_config via dispatch refuses #args"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/statusJson/35') { params -> JsonOutput.toJson([installedApp: [id: 35], appSettings: [], appState: [[name: 'a', value: 1]]]) }
+
+        expect:
+        mcpDriver.callTool('hub_get_app_config', [appId: 35] + args).toString().contains(message)
+
+        where:
+        args                                   || message
+        [cursor: '0:5:1']                      || 'cursor goes with stateKeys only'
+        [stateKeys: []]                        || 'non-empty list'
+        [stateKeys: [5]]                       || 'non-empty list'
+        [stateKeys: ['a'], cursor: 'junk']     || 'nextCursor of the previous'
+        [stateKeys: ['a'], cursor: '4:0:0']    || 'past the last'
     }
 
     def "a state value masked in an oversized status is still masked in the page text after the status is trimmed"() {
@@ -3321,6 +3544,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         hubGet.register('/installedapp/configure/json/9999') { params ->
             throw new FakeHttpException(404)
         }
+        hubGet.register('/installedapp/statusJson/9999') { throw new support.HubHttpException(404, 'Not Found', support.HubHttpException.NO_APP) }
 
         when:
         def result = script.toolGetAppConfig([appId: 9999])
@@ -3330,7 +3554,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.fingerprint == 'app not found (404)'
         result.status == 404
         result.appId == 9999
-        result.error.toLowerCase().contains('not found')
+        result.error == 'App 9999 not found: This app could not be found. Refresh the Apps list and try again. (HTTP 404 from /installedapp/configure/json/9999)'
         // Steers the agent to the cheap identity probe instead of dead-end retries
         result.note.contains('summary')
         result.note.contains("hub_get_tool_guide(section='builtin_app_tools_apps')")
@@ -3376,7 +3600,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         result.success == false
         result.fingerprint == 'app not found (404)'
         result.status == 410
-        result.error.contains('not found (HTTP 410')
+        result.error == 'App 9999 not found. (HTTP 410 from /installedapp/configure/json/9999)'
     }
 
     def "summary=true returns a clean not-found when the identity fetch throws a 404"() {
@@ -4293,12 +4517,12 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         when:
         def result = script.toolGetAppConfig([appId: 35, pageName: 'selectActions'])
-        def buttons = result.controls.findAll { it.kind == 'button' }
+        def buttons = allControls(result).findAll { it.kind == 'button' }
         def named = { String n -> buttons.find { it.name == n } }
 
         then: 'the form engine read the row buttons, keyed by action index (no disable2)'
-        buttons*.name == ['chkBox1', '1.0.false', 'disable1', 'chkBox3', '3.0.false', 'disable3']
-        buttons.every { it.controlId && it.disabled == false && it.submitOnChange == true }
+        buttons*.name as Set == ['chkBox1', '1.0.false', 'disable1', 'chkBox3', '3.0.false', 'disable3'] as Set
+        result.buttons['Select for Copy Action'] == ['chkBox1||', 'chkBox3||']
         named('1.0.false').controlId == '1.0.false||doAct'
 
         and: 'which action is disabled, and the control that re-enables it'
@@ -4310,9 +4534,6 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         and: 'the paragraph lists the disabled row, not the legend shown while an action is disabled'
         result.page.sections[0].paragraphs[0].disabled == ["Log: 'three'"]
         !result.page.sections[0].paragraphs[0].text.contains('[DISABLED]')
-
-        and: 'controls use the form tools public shape'
-        buttons.every { !it.containsKey('stateAttribute') && !it.containsKey('params') }
     }
 
     def "a page with no disabled Rule Machine action has plain paragraphs and every disable<N> reads 'Disable Action'"() {
@@ -4326,7 +4547,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         result.page.sections[0].paragraphs[0] instanceof String
-        result.controls.find { it.name == 'disable1' }.title == 'Disable Action'
+        allControls(result).find { it.name == 'disable1' }.title == 'Disable Action'
     }
 
     def "controls carry an HTML button's title, stateAttribute-keyed controlId and the page's navigation"() {
@@ -4348,9 +4569,8 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def result = script.toolGetAppConfig([appId: 35])
 
         then:
-        result.controls.find { it.name == '928' } == [name: '928', kind: 'button', title: 'Set Heating Setpoint', disabled: false,
-                                                      submitOnChange: true, controlId: '928||setManHeat']
-        result.controls.find { it.kind == 'navigation' }.controlId == '_action_update|Done|'
+        result.buttons == ['Set Heating Setpoint': ['928||setManHeat']]
+        allControls(result).find { it.kind == 'navigation' }.controlId == '_action_update|Done|'
     }
 
     @spock.lang.Unroll
@@ -4371,7 +4591,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
 
         then:
         result.page.sections[0].paragraphs[0].contains("IF (Variable local(0) is ${cmp} 100(T) [TRUE]) THEN")
-        result.controls.find { it.name == '1.0.true' }.title == "IF (Variable local(0) is ${cmp} 100(T) [TRUE]) THEN"
+        allControls(result).find { it.name == '1.0.true' }.title == "IF (Variable local(0) is ${cmp} 100(T) [TRUE]) THEN"
 
         and: 'the direct helper agrees'
         script.stripAppConfigHtml(cond) == "IF (Variable local(0) is ${cmp} 100(T) [TRUE]) THEN"
@@ -4419,7 +4639,7 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def result = script.toolGetAppConfig([appId: 35])
 
         then:
-        def button = result.controls.find { it.name == 'lvTable' }
+        def button = allControls(result).find { it.name == 'lvTable' }
         button.title == 'NameTypeValuecountNumber5'
         !result.page.sections[0].paragraphs[0].contains('{')
     }
@@ -4547,9 +4767,151 @@ class ToolGetAppConfigSpec extends ToolSpecBase {
         def inner = mcpDriver.parseInner(response)
         inner.success == true
         inner.page.sections[0].paragraphs[0].disabled == ["Log: 'three'"]
-        inner.controls.find { it.name == 'disable3' }.title == 'Enable Action'
+        allControls(inner).find { it.name == 'disable3' }.title == 'Enable Action'
 
         where:
         useGateways << [true, false]
+    }
+
+    // ---- what the hub keeps beside the page: child-app groups, and the config of apps with their own editor ----
+
+    private static String builtInAppJson(int id, String type) {
+        makeAppConfigJson([app: [id: id, trueLabel: null, label: type, name: type, disabled: false, installed: true, parentAppId: null,
+                                 appType: [name: type, namespace: 'hubitat', system: true]], settings: [:], childApps: []])
+    }
+
+    @spock.lang.Unroll
+    def "an app with child apps lists its groups in the shape the group operation takes (dispatch=#viaDispatch)"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        hubGet.register('/installedapp/grouping/35') { params ->
+            '{"success":true,"message":null,"grouping":{"parent":{"id":35,"name":"Rule Machine"},"groups":[{"id":1,"name":"Lights","apps":[{"id":101,"name":"Sub Rule"}]},{"id":2,"name":"Empty","apps":[]}],"ungroupedApps":[],"childCount":1}}'
+        }
+
+        when:
+        def result = viaDispatch ? mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: '35'])) : script.toolGetAppConfig([appId: '35'])
+
+        then:
+        result.success == true
+        result.childAppGroups == [[id: 1, name: 'Lights', appIds: [101]], [id: 2, name: 'Empty', appIds: []]]
+        !result.containsKey('childAppGroupsNote')
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    @spock.lang.Unroll
+    def "a failed group read leaves a note and the rest of the answer: #label"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        hubGet.register('/installedapp/grouping/35') { params -> if (!body) throw new RuntimeException('Read timed out'); body }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '35'])
+
+        then:
+        result.success == true
+        result.childApps*.id == [101]
+        !result.containsKey('childAppGroups')
+        result.childAppGroupsNote.contains(text)
+
+        where:
+        label         | body                                                    || text
+        'the read'    | null                                                    || 'Read timed out'
+        'the hub'     | '{"success":false,"message":"Installed app not found"}' || 'Installed app not found'
+        'not JSON'    | '<html></html>'                                         || 'was not a JSON object'
+    }
+
+    def "an app without child apps costs no group read"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson([childApps: []]) }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '35'])
+
+        then:
+        !result.containsKey('childAppGroups') && !result.containsKey('childAppGroupsNote')
+        !hubGet.calls.any { it.path.toString().startsWith('/installedapp/grouping/') }
+    }
+
+    def "groups that would pass the response limit are left out, and the page still comes back"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/35') { params -> makeAppConfigJson() }
+        hubGet.register('/installedapp/grouping/35') { params ->
+            JsonOutput.toJson([success: true, grouping: [groups: [[id: 1, name: 'x' * 99000, apps: []]]]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '35'])
+
+        then:
+        result.success == true
+        result.page.sections
+        !result.containsKey('childAppGroups')
+        result.responseLimitNote.contains('childAppGroups')
+    }
+
+    @spock.lang.Unroll
+    def "a Climate Scheduler read carries its config and status (dispatch=#viaDispatch)"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/19') { params -> builtInAppJson(19, 'Climate scheduler') }
+        hubGet.register('/app/climateSchedulerJson/19') { params ->
+            '{"document":{"version":1,"unit":"F","season":"off","areas":[],"schedules":[],"fanGroups":[],"ceilingFans":[]},"revision":0,"status":{"lastRun":1,"errors":[],"devices":[]}}'
+        }
+
+        when:
+        def result = viaDispatch ? mcpDriver.parseInner(mcpDriver.callTool('hub_get_app_config', [appId: '19'])) : script.toolGetAppConfig([appId: '19'])
+
+        then:
+        result.success == true
+        result.config.season == 'off'
+        result.configStatus.errors == []
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    def "a Climate Scheduler whose config cannot be read still returns its page, with a note"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/19') { params -> builtInAppJson(19, 'Climate scheduler') }
+        hubGet.register('/app/climateSchedulerJson/19') { params -> '{"success":false,"message":"Climate scheduler not found"}' }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '19'])
+
+        then:
+        result.success == true
+        !result.containsKey('config')
+        result.configNote.contains('Climate scheduler not found')
+    }
+
+    @spock.lang.Unroll
+    def "an oversized #big of a Climate Scheduler is left out before anything the caller asked for"() {
+        given:
+        settingsMap.enableRead = true
+        hubGet.register('/installedapp/configure/json/19') { params -> builtInAppJson(19, 'Climate scheduler') }
+        hubGet.register('/installedapp/statusJson/19') { params -> JsonOutput.toJson([installedApp: [id: 19], appSettings: [], appState: [[name: 'lastRun', value: 7]]]) }
+        hubGet.register('/app/climateSchedulerJson/19') { params ->
+            JsonOutput.toJson([document: [season: big == 'config' ? 'x' * 99000 : 'off'], revision: 0, status: [errors: [big == 'configStatus' ? 'x' * 99000 : '']]])
+        }
+
+        when:
+        def result = script.toolGetAppConfig([appId: '19', includeStatus: true])
+
+        then:
+        result.success == true
+        result.appState*.value == [7]
+        !result.containsKey(big)
+        result.containsKey('config') == (big != 'config')
+        result.responseLimitNote.contains(big)
+
+        where:
+        big << ['configStatus', 'config']
     }
 }

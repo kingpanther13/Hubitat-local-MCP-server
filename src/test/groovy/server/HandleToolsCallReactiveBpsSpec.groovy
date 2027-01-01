@@ -59,7 +59,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         handlerCalls.isEmpty()
         observations.values().every { observation ->
             def rendered = observation.visible.entries.toString() + observation.nativeLines.toString()
-            !rendered.contains(script.hubBpsGuideKey('best_practice_reference')) && !rendered.contains('definitely-wrong-secret')
+            !rendered.contains('I-HAVE-READ-THE-GUIDE-') && !rendered.contains('definitely-wrong-secret')
         }
 
         where:
@@ -148,16 +148,16 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         (response.error != null) || (response.result != null)
     }
 
-    def "a thrown error from a tool with NO dedicated section gets no hint"() {
-        given: "hub_set_hsm is not in the tool->section map"
-        script.metaClass.toolSetHsm = { m -> throw new IllegalArgumentException("HSM not configured") }
+    def "a thrown error from a tool that is not in the tool->section map gets no hint"() {
+        given: "hub_set_log_level is not in the tool->section map"
+        script.metaClass.toolSetLogLevel = { m -> throw new IllegalArgumentException("Level refused") }
 
         when:
-        def response = mcpDriver.callTool('hub_set_hsm', [armCommand: 'armHome'])
+        def response = mcpDriver.callTool('hub_set_log_level', [level: 'info'])
 
         then:
         response.result.isError == true
-        mcpDriver.parseInner(response).error.contains('HSM not configured')
+        mcpDriver.parseInner(response).error.contains('Level refused')
         !mcpDriver.parseInner(response).error.contains('get_tool_guide')
     }
 
@@ -275,6 +275,8 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
         script._guideSectionForTool('hub_call_device_swap') == 'hub_admin_write_devices'
         script._guideSectionForTool('hub_call_device_command') == 'hub_admin_write_devices'
         script._guideSectionForTool('hub_set_zwave') == 'hub_admin_write_radios'
+        ['hub_manage_mode', 'hub_set_mode_manager', 'hub_set_hsm'].every { script._guideSectionForTool(it) == 'hub_admin_write_modes' }
+        script._guideSectionForTool('hub_set_system_settings') == 'hub_admin_settings'
 
         and: "a read with its own section gets the hint too; the gate skips reads, so this adds no key"
         script._guideSectionForTool('hub_get_logs') == 'performance_diagnostics'
@@ -290,11 +292,12 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
          'hub_set_rule_private_boolean', 'hub_call_zigbee', 'hub_call_matter',
          'hub_call_device_replace', 'hub_update_firmware', 'hub_call_destructive_ops',
          'hub_delete_room', 'hub_delete_item', 'hub_reboot', 'hub_shutdown',
-         'hub_create_dashboard', 'hub_create_backup', 'hub_write_file', 'hub_get_logs'
+         'hub_create_dashboard', 'hub_create_backup', 'hub_write_file', 'hub_get_logs',
+         'hub_set_system_settings'
         ].every { script._guideSectionForTool(it) in served }
 
-        and: "a tool with no dedicated section maps to null (no generic fallback)"
-        script._guideSectionForTool('hub_set_hsm') == null
+        and: "a tool that is not in the map gives null (no generic fallback)"
+        script._guideSectionForTool('hub_set_log_level') == null
         script._guideSectionForTool(null) == null
     }
 
@@ -308,7 +311,7 @@ class HandleToolsCallReactiveBpsSpec extends ToolSpecBase {
 
     def "_reactiveBpsWarning returns null for a tool with no section"() {
         expect:
-        script._reactiveBpsWarning('hub_set_hsm', [:], 'some failure') == null
+        script._reactiveBpsWarning('hub_set_log_level', [:], 'some failure') == null
     }
 
     def "_reactiveBpsWarning returns null for permission/config refusals"() {

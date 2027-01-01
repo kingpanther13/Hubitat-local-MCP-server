@@ -32,6 +32,7 @@ import threading
 import time
 import urllib.parse
 from collections import Counter
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
@@ -521,7 +522,18 @@ _NOT_CAMEL_KEY = re.compile(r"[a-zA-Z][a-zA-Z0-9]*(?:[_-]+[a-zA-Z0-9]+)+[_-]*|[A
 # Containers keyed by the hub or the app (settings, input values and options, raw hub answers), so
 # their keys are not the server's to name.
 _HUB_KEYED_CONTAINERS = frozenset({"settings", "value", "values", "options", "defaultValue", "selected", "response",
-                                   "hubResponse", "state", "appState", "attributes", "preferences", "data"})
+                                   "hubResponse", "state", "appState", "attributes", "preferences", "data", "buttons"})
+
+
+def form_controls(form: dict) -> list[dict]:
+    """Everything a form or page reply lists to press, buttons and controls alike, with the name, value and
+    state attribute its controlId holds."""
+    rows = [{"controlId": control_id, "title": title} for title, ids in (form.get("buttons") or {}).items() for control_id in ids]
+    parsed = []
+    for row in rows + (form.get("controls") or []):
+        name, value, state = [*map(urllib.parse.unquote_plus, row["controlId"].split("|")), "", ""][:3]
+        parsed.append({"name": name, "value": value, "stateAttribute": state or None, "kind": "button", **row})
+    return parsed
 
 
 def _snake_case_keys(*rows: Any) -> list[str]:
@@ -1849,15 +1861,15 @@ class TestRunner:
         "BAT_E2E_KEEP Virtual Tone": "e2e-tone-driver.groovy",
     }
 
-    # Built-in apps that RM's app-backed actions drive (label, app type name, hub_set_native_app
-    # appType). RM lists those actions only while an instance of the app type exists. Found by label,
+    # Built-in apps that RM's app-backed actions drive (label, app type name, the parent app that
+    # creates it: hub_set_native_app's childType and appType). RM lists those actions only while an instance of the app type exists. Found by label,
     # else created and configured on first use, never deleted.
     BUILTIN_APP_FIXTURES: ClassVar[dict[str, tuple[str, str, str]]] = {
-        "room_lights": (f"{SCAFFOLD_PREFIX}RoomLights", "Room Lights", "room_lighting"),
-        "scene": (f"{SCAFFOLD_PREFIX}Scene", "Scene-1.2", "scene"),
-        "therm_ctl": (f"{SCAFFOLD_PREFIX}ThermCtl", "Thermostat Controller 2.0", "thermostat_controller"),
-        "sched_time": (f"{SCAFFOLD_PREFIX}ThermSched_Time", "Thermostat Scheduler 2.0", "thermostat_scheduler"),
-        "sched_modes": (f"{SCAFFOLD_PREFIX}ThermSched_Modes", "Thermostat Scheduler 2.0", "thermostat_scheduler"),
+        "room_lights": (f"{SCAFFOLD_PREFIX}RoomLights", "Room Lights", "Room Lighting"),
+        "scene": (f"{SCAFFOLD_PREFIX}Scene", "Scene-1.2", "Groups and Scenes"),
+        "therm_ctl": (f"{SCAFFOLD_PREFIX}ThermCtl", "Thermostat Controller 2.0", "Thermostat Controllers"),
+        "sched_time": (f"{SCAFFOLD_PREFIX}ThermSched_Time", "Thermostat Scheduler 2.0", "Thermostat Schedulers"),
+        "sched_modes": (f"{SCAFFOLD_PREFIX}ThermSched_Modes", "Thermostat Scheduler 2.0", "Thermostat Schedulers"),
     }
 
     # Tests whose failed check gets one re-run. Once in a while the hub answers a legacy dashboard save
@@ -1881,7 +1893,7 @@ class TestRunner:
         "test_rule_edit_backups_capture_once_per_edit",
         "test_set_rule_replace_required_expression",
         "test_set_rule_empty_required_expression",
-        # Its refused controller edit must report the backup it took.
+        # It restores the Button Rule from the backup its delete took.
         "test_button_rule_create_via_controller",
         # Its in-place restore uses the backup a refused edit leaves.
         "test_visual_rule_backup_restore",
@@ -1915,10 +1927,9 @@ class TestRunner:
 
     def _hub_variables_by_name(self) -> dict[str, dict]:
         rows: dict[str, dict] = {}
-        cursor = None
+        cursor = ""
         while True:
-            args = {"cursor": cursor} if cursor else {}
-            page = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": args})
+            page = self.client.call_tool("hub_manage_variables", {"tool": "hub_list_variables", "args": {"cursor": cursor}})
             assert isinstance(page.get("hubVariables"), list), f"hub variable listing failed: {page}"
             rows.update({str(v.get("name")): v for v in page["hubVariables"] if isinstance(v, dict)})
             cursor = page.get("nextCursor")
@@ -2442,9 +2453,10 @@ class TestRunner:
                 # extra run just to learn why a test failed.
                 if "504" in es:
                     self._capture_504_context(name, exc, datetime.now(UTC))
-                print(f"    FULL-FAILURE {name} (failure op {self._last_op_str(exc)}): {exc}")
+                shown = es or repr(exc)  # a StopIteration has no text of its own
+                print(f"    FULL-FAILURE {name} (failure op {self._last_op_str(exc)}): {shown}")
                 self._record(name, group, "fail",
-                             message=f"[{self._last_op_str(exc)}] {exc}"[:200], duration=elapsed)
+                             message=f"[{self._last_op_str(exc)}] {shown}"[:200], duration=elapsed)
                 return
 
     def _create_variable(self, name: str, var_type: str = "String",
@@ -2835,6 +2847,23 @@ class TestRunner:
         rooms = next((e for e in entries if e.get("name") == "hub_list_rooms"), None)
         assert rooms is not None, "hub_list_rooms not found in catalog"
         assert rooms["title"] == "List Rooms", f"hub_list_rooms catalog title unexpected: {rooms['title']!r}"
+        # Inner args that are not an object are refused by name instead of running the tool with no arguments.
+        try:
+            self.client.call_tool("hub_read_rooms", {"tool": "hub_list_rooms", "args": [1]})
+            raise AssertionError("hub_read_rooms(args=[1]) should be refused (-32602)")
+        except McpError as e:
+            assert (e.rpc_error or {}).get("code") == -32602, f"args=[1] should be a -32602 refusal: {e}"
+            assert "Gateway arg 'args' must be a JSON object of the tool's arguments; got an array." in str(e), \
+                f"wrong refusal for args=[1]: {e}"
+        # A catalog call (no tool) ignores args, but a String args that is not a JSON object is still refused.
+        try:
+            self.client.call_tool("hub_read_rooms", {"args": "[1]"})
+            raise AssertionError("hub_read_rooms(args='[1]') catalog call should be refused (-32602)")
+        except McpError as e:
+            assert (e.rpc_error or {}).get("code") == -32602, f"args='[1]' should be a -32602 refusal: {e}"
+            assert "Gateway arg 'args' was a String that parsed to a JSON Array, not a JSON object." in str(e), \
+                f"wrong refusal for a catalog call with args='[1]': {e}"
+        assert self.client.call_tool("hub_read_rooms", {}) == catalog, "the catalog changed after the refused call"
 
     @test("infrastructure")
     def test_gateway_route_map_covers_every_gateway_sub_tool(self) -> None:
@@ -3050,6 +3079,8 @@ class TestRunner:
         # Raise the ceiling if the real catalog ever grows past it.
         assert total <= 120, \
             f"totalToolsSearched={total} looks inflated by multi-gateway duplicate rows"
+        # A bad argument is refused; the other argument checks are in ToolSearchToolsSpec.
+        self._expect_tool_refusal("hub_search_tools", {"query": 42}, "query must be a string")
 
     @test("infrastructure")
     def test_health_endpoint(self) -> None:
@@ -3277,11 +3308,11 @@ class TestRunner:
                 refused = _tool_error_payload(exc)
             else:
                 raise AssertionError(f"supplied zero must fail with isError: {supplied_id!r} -> {refused}")
-            # Bypass ON reaches native metadata; OFF refuses at the selection gate.
+            # Bypass ON reaches native metadata and passes the hub's answer through; OFF refuses at the selection gate.
             error = str(refused.get("error", "")) if isinstance(refused, dict) else ""
             assert isinstance(refused, dict) and refused.get("success") is False \
                 and refused.get("source") != "location" and (
-                    error == "Device metadata fetch failed (/device/fullJson/0)"
+                    error == "Device 0: This device could not be found. Refresh the Devices list and try again."
                     or error == "Device not found: 0" or error.startswith("Device not found: 0 ")), \
                 f"supplied zero must be validated as a device ID: {supplied_id!r} -> {refused}"
 
@@ -3297,16 +3328,35 @@ class TestRunner:
 
         # An appId with no installed app is refused: the hub's own answer is an empty list.
         self._expect_tool_refusal("hub_list_device_events", {"appId": 999999999, "hoursBack": 1},
-                                  "No app with id 999999999 is installed")
+                                  "No app with id 999999999 is installed (the hub answered: This app could not be found")
 
         # Location mode also carries the hub's own events (reboots, low memory, startup), each row
-        # tagged with its kind; the hub events read must not fail. A few rows are enough: a busy hub's
-        # location events can be large, and 50 of them have gone over the response cap.
-        loc = self.client.call_tool("hub_list_device_events", {"hoursBack": 168, "limit": 10})
-        assert isinstance(loc, dict) and loc.get("source") == "location" and "hubEventsError" not in loc, \
+        # tagged with its kind; the hub events read must not fail. A week of them can be larger than one
+        # response, so the read pages: each page fits, and the next one continues without overlap.
+        loc_args = {"hoursBack": 168, "limit": 50}
+        loc = self.client.call_tool("hub_list_device_events", {**loc_args, "cursor": ""})
+        assert isinstance(loc, dict) and not loc.get("responseTooLarge"), \
+            f"a location page was replaced for its size: {str(loc)[:500]}"
+        assert loc.get("source") == "location" and "hubEventsError" not in loc, \
             f"location events must include the hub events: {loc}"
         assert all(e.get("kind") in ("location", "hub") for e in loc.get("events") or []), \
             f"every location-mode row must say its kind: {loc.get('events')}"
+        assert 0 < len(loc.get("events") or []) <= 50 and loc.get("count") == len(loc["events"]), \
+            f"a location page must hold 1 to 50 rows and count them: {str(loc)[:500]}"
+        if loc.get("nextCursor"):
+            nxt = self.client.call_tool("hub_list_device_events", {**loc_args, "cursor": loc["nextCursor"]})
+            assert isinstance(nxt, dict) and not nxt.get("responseTooLarge") and nxt.get("source") == "location", \
+                f"the next location page failed: {str(nxt)[:500]}"
+            assert all(e.get("kind") in ("location", "hub") for e in nxt.get("events") or []), \
+                f"every location-mode row must say its kind: {nxt.get('events')}"
+            # The second page starts where the first ended: its first row is no newer than the first page's last.
+            first_rows = [json.dumps(e, sort_keys=True) for e in loc["events"]]
+            later = nxt.get("events") or []
+            assert later and not set(first_rows) & {json.dumps(e, sort_keys=True) for e in later}, \
+                f"the next location page must continue without repeating rows: {str(nxt)[:500]}"
+            if loc["events"][-1].get("date") and later[0].get("date"):
+                assert _iso_epoch_ms(later[0]["date"]) <= _iso_epoch_ms(loc["events"][-1]["date"]), \
+                    f"the next location page must hold older rows: {loc['events'][-1]} then {later[0]}"
 
         # Read the scaffold's history (relative/hoursBack mode). Also pins the
         # relative-mode envelope: sinceMode=relative, echoes hoursBack not since.
@@ -3450,8 +3500,41 @@ class TestRunner:
             f"includeStatus unexpected error shape: {result}"
         # 2.5.2: Z-Wave JS readiness, Z-Wave local backup and batch firmware pollers ride includeStatus.
         status = result.get("status") or {}
-        for key in ("zwaveJs", "zwaveLocalBackup", "zwaveFirmwareBatch"):
+        for key in ("zwaveJs", "zwaveLocalBackup", "zwaveFirmwareBatch", "zwaveChipFirmware"):
             assert key in status, f"includeStatus is missing the {key} poller: {sorted(status)}"
+        # The legacy-stack reads (failedNodes, backgroundRssi) follow the stack the hub runs.
+        zw_data = result.get("zwaveData")
+        if isinstance(zw_data, dict) and isinstance(zw_data.get("zwaveJS"), bool):
+            if zw_data["zwaveJS"]:
+                assert "failedNodes" not in status and "backgroundRssi" not in status, \
+                    f"Z-Wave JS must not carry the legacy-stack reads: {sorted(status)}"
+            elif zw_data.get("enabled") is True:
+                assert "failedNodes" in status, f"the legacy stack's includeStatus is missing failedNodes: {sorted(status)}"
+        nodes = zw_data.get("nodes") if isinstance(zw_data, dict) else None
+        # nodeId narrows the node list to that node's row, with no nodeError for a node the hub lists.
+        listed = [n for n in nodes if isinstance(n, dict) and n.get("nodeId") is not None] if isinstance(nodes, list) else []
+        if listed:
+            first_id = str(listed[0]["nodeId"])
+            one = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": first_id})
+            if isinstance(one.get("zwaveData"), dict):
+                assert "nodeError" not in one, f"a listed Z-Wave node got nodeError: {one.get('nodeError')}"
+                rows = one["zwaveData"].get("nodes")
+                assert isinstance(rows, list) and len(rows) == 1 and str(rows[0].get("nodeId")) == first_id, \
+                    f"nodeId={first_id} should leave exactly that node's row: {str(rows)[:300]}"
+        # A node the hub does not list gets nodeError, which says why: Z-Wave off, Z-Wave JS still starting, or the node is not on this hub.
+        if isinstance(zw_data, dict) and isinstance(zw_data.get("nodes"), list) and "232" not in {str(n.get("nodeId")) for n in listed}:
+            why = "turned off" if zw_data.get("enabled") is False else \
+                "still starting" if zw_data.get("zwaveJS") is True and zw_data.get("zwaveJSReady") is False else "is not on this hub"
+            absent = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "nodeId": "232"})
+            assert why in str(absent.get("nodeError")), f"an unlisted node's nodeError should say {why!r}: {absent.get('nodeError')}"
+        # cursor "" starts the paged read: pageTotals carries the full node count, nextCursor only past one page.
+        if isinstance(nodes, list):
+            paged = self.client.call_tool("hub_get_radio_details", {"radio": "zwave", "cursor": ""})
+            if isinstance(paged.get("zwaveData"), dict) and isinstance(paged["zwaveData"].get("nodes"), list):
+                assert (paged.get("pageTotals") or {}).get("zwaveNodes") == len(nodes), \
+                    f"pageTotals.zwaveNodes should be the full count {len(nodes)}: {paged.get('pageTotals')}"
+                assert ("nextCursor" in paged) == (len(nodes) > 25), \
+                    f"nextCursor should be present only past 25 nodes ({len(nodes)}): {paged.get('nextCursor')}"
         if "error" in topo and _zwave_radio_offline(result):
             assert _radio_unavailable_error(topo["error"]), \
                 f"offline Z-Wave radio's route fetch failed with something other than unavailable: {topo['error']}"
@@ -3464,7 +3547,7 @@ class TestRunner:
     def test_radio_details_matter(self) -> None:
         # FOLD 1 (#257): radio='matter' folds Matter fabric/device details into hub_get_radio_details
         # (GET /hub/matterDetails/json). Resilient to a hub without a Matter radio: on such a hub the
-        # helper returns source='sdk_only' with a C-8 note; on a Matter-capable hub it returns
+        # helper returns source='sdk_only' with a note; on a hub that answers the read it returns
         # source='hub_api' with a parsed matterData object. Either way the fold path must have fired
         # (a valid source string), proving radio='matter' dispatched rather than erroring.
         result = self.client.call_tool("hub_get_radio_details", {"radio": "matter"})
@@ -3482,10 +3565,37 @@ class TestRunner:
             # Rich Matter shape from the live endpoint -- assert the documented top-level keys exist.
             assert "fabricId" in matter or "networkState" in matter or "devices" in matter, \
                 f"matterData missing expected Matter keys: {matter}"
+            # The tools read whether the hub offers Matter from this field, not from the hub model.
+            assert isinstance(matter.get("available"), bool), f"matterData lacks a boolean available: {sorted(matter)}"
         else:
-            # No Matter radio on this hub -- the note must steer toward the C-8 / C-8 Pro requirement.
+            # No Matter details from this hub -- the note must say so.
             assert "matter" in str(result.get("note", "")).lower(), \
                 f"sdk_only fallback missing an actionable Matter note: {result}"
+        # radio='thread' reads the hub's own Thread page, which answers even on a hub without a
+        # Thread radio (enabled:false there).
+        thread = self.client.call_tool("hub_get_radio_details", {"radio": "thread"})
+        assert isinstance(thread, dict), f"hub_get_radio_details radio='thread' did not return an object: {thread}"
+        thread_data = thread.get("threadData")
+        assert isinstance(thread_data, dict) and isinstance(thread_data.get("enabled"), bool), \
+            f"radio='thread' did not return threadData with a boolean enabled: {str(thread)[:400]}"
+        # With Thread off the hub itself refuses the channel change, so nothing is written.
+        if thread_data.get("enabled") is False:
+            self._expect_tool_refusal("hub_call_matter", {"action": "thread_set_channel", "channel": 15},
+                                      "The hub refused thread_set_channel")
+        # Stopping a border-router discovery changes no Thread setting.
+        stopped = self.client.call_tool("hub_call_matter", {"action": "thread_stop_discovery"})
+        assert isinstance(stopped, dict) and stopped.get("success") is True and stopped.get("running") is False, \
+            f"stop_discovery did not report a stopped discovery: {str(stopped)[:300]}"
+        assert "response" not in stopped, f"the hub's answer should come once, not again under response: {sorted(stopped)}"
+        # includeLogs keeps the Matter details; a log too large to fit keeps its newest lines, flagged as cut.
+        logged = self.client.call_tool("hub_get_radio_details", {"radio": "matter", "includeLogs": True})
+        assert isinstance(logged, dict) and "matterLogs" in logged, f"includeLogs returned no matterLogs: {sorted(logged)}"
+        if source == "hub_api":
+            assert isinstance(logged.get("matterData"), dict), f"includeLogs dropped matterData: {sorted(logged)}"
+        logs = logged["matterLogs"]
+        if isinstance(logs, dict) and logs.get("truncated"):
+            assert isinstance(logs.get("text"), str) and logs.get("totalChars", 0) > len(logs["text"]), \
+                f"a cut log should be shorter than totalChars: {str(logs)[:300]}"
 
     def _client_source(self) -> str | None:
         """The transport the hub saw this suite's requests arrive over: 'cloud' or 'local'."""
@@ -3668,6 +3778,7 @@ class TestRunner:
         text = json.dumps(listing) if not isinstance(listing, str) else listing
         for sub in ("hub_set_zwave", "hub_call_zwave", "hub_set_zigbee", "hub_call_zigbee", "hub_call_matter"):
             assert sub in text, f"hub_manage_radio catalog missing sub-tool {sub}: {text[:400]}"
+        assert "hub_call_thread" not in text, f"hub_manage_radio still lists hub_call_thread: {text[:400]}"
 
     # ---- hub_manage_radio WRITE ops (#257 radio surface) ----
     # These exercise the radio write/destructive tools on the no-devices e2e hub.
@@ -3714,10 +3825,10 @@ class TestRunner:
         # test_radio_details_include_topology reads the same details.
         assert self._resilient_radio_write(
             "hub_set_zwave", {"enabled": True}, "hub_set_zwave(enabled=true)")
-        # The 2.5.2 Z-Wave writes refuse bad shapes before anything reaches the radio.
+        # The Z-Wave writes refuse bad shapes before anything reaches the radio.
         # No confirm on the stack switch and cc_command: if their shape check regressed, the confirm
         # gate still refuses. local_backup_keys has no confirm gate; its key check alone refuses it.
-        self._expect_tool_refusal("hub_set_zwave", {"zwaveJs": True, "region": "US"}, "send it on its own call")
+        self._expect_tool_refusal("hub_set_zwave", {"zwaveJs": True, "enabled": True}, "send it on its own call")
         self._expect_tool_refusal("hub_call_zwave", {"action": "cc_command", "nodeId": "abc",
                                                      "cc": {"commandClass": 37, "methodName": "get"}},
                                   "decimal Z-Wave node number")
@@ -3735,11 +3846,11 @@ class TestRunner:
         # hub without a Zigbee radio (structured error / 5xx tolerated). Config read-back after.
         assert self._resilient_radio_write(
             "hub_set_zigbee", {"enabled": True}, "hub_set_zigbee(enabled=true)")
-        details = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeDevices": True})
+        details = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee"})
         assert isinstance(details, dict), f"hub_get_radio_details read-back did not return an object: {details}"
-        devs = details.get("zigbeeDevices") or {}
-        assert "error" in devs or isinstance(devs.get("devices"), list), f"includeDevices returned nothing usable: {devs}"
-        assert all("minutesSinceLastMessage" in d for d in devs.get("devices") or []), f"Zigbee activity rows lack their age: {devs}"
+        # The Zigbee details carry the device list.
+        zb_devices = (details.get("zigbeeData") or {}).get("devices") if isinstance(details.get("zigbeeData"), dict) else None
+        assert zb_devices is None or isinstance(zb_devices, list), f"zigbeeData.devices is not a list: {str(details)[:300]}"
         # The Hub object has no zigbeeChannel on current firmware; the details JSON's channel fills it.
         # Channel 0 means no assigned channel, so it is reported as "unavailable" by design.
         zb_channel = (details.get("zigbeeData") or {}).get("channel") if isinstance(details.get("zigbeeData"), dict) else None
@@ -3750,10 +3861,26 @@ class TestRunner:
             else:
                 assert details.get("zigbeeChannel") not in (None, "unavailable"), \
                     f"zigbeeChannel must be filled when the details carry channel {zb_channel}: {details}"
-            info = self.client.call_tool("hub_get_info")
-            expected_channels = ("unavailable",) if zb_channel == 0 else (zb_channel, "unavailable")
-            assert info.get("zigbeeChannel") in expected_channels, \
-                f"hub_get_info must report the same Zigbee channel as the radio details ({zb_channel}): {info.get('zigbeeChannel')}"
+            # hub_get_info no longer repeats the channel; hubData carries it.
+            assert "zigbeeChannel" not in self.client.call_tool("hub_get_info"), \
+                "hub_get_info must leave the Zigbee channel to hubData and hub_get_radio_details"
+        # pairing_start counts only a hub that then reads joining. ZIGBEE3 is no mode the hub has, so it opens
+        # nothing a nearby device could join; pairing_status then only reads the join state.
+        zb_data = details.get("zigbeeData")
+        if not isinstance(zb_data, dict) or zb_data.get("enabled") is not True:
+            print("    SKIP pairing checks: Zigbee is not enabled on this hub")
+            return
+        try:
+            refused = self.client.call_tool_failure("hub_call_zigbee", {"action": "pairing_start", "pairingMode": "ZIGBEE3", "confirm": True})
+            assert "did not start pairing" in str(refused.get("error")), f"pairing_start ZIGBEE3 should not start pairing: {str(refused)[:300]}"
+            status = self.client.call_tool("hub_call_zigbee", {"action": "pairing_status"})
+            assert status.get("success") is True and status.get("joining") is False and "response" not in status, \
+                f"pairing_status should read joining false once: {str(status)[:300]}"
+        finally:
+            try:
+                self.client.call_tool("hub_call_zigbee", {"action": "pairing_stop"})
+            except Exception as exc:  # cleanup must not mask the assertion above
+                print(f"    pairing_stop cleanup failed: {exc}")
 
     @test("diagnostics")
     def test_call_zwave_repair_start_then_cancel(self) -> None:
@@ -3768,6 +3895,35 @@ class TestRunner:
 
     @test("diagnostics")
     def test_call_zigbee_rebuild_network(self) -> None:
+        # One live channel scan, sent BEFORE the rebuild: a rebuild in progress keeps the radio busy
+        # with no way to tell when it ends, which could fail the scan or the Zigbee details read.
+        # The client follows requestState, so the scan ends as its rows, slow_read_timeout once the
+        # continuation runs out, or -- only on a hub without an online Zigbee radio -- a failed-scan map.
+        plain = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeStatus": True})
+        had_details = isinstance(plain, dict) and isinstance(plain.get("zigbeeData"), dict)
+        zigbee_status = ((plain.get("status") or {}).get("zigbee") if isinstance(plain, dict) else None) or {}
+        radio_online = had_details and plain["zigbeeData"].get("enabled") is True \
+            and isinstance(zigbee_status, dict) and zigbee_status.get("networkState") == "ONLINE"
+        try:
+            result = self.client.call_tool("hub_get_radio_details", {"radio": "zigbee", "includeChannelScan": True})
+        except McpToolError as exc:
+            assert "slow_read_timeout" in str(exc) and "wait a minute" in str(exc), f"channel scan failed: {exc}"
+            result = None
+        if result is not None:
+            scan = result.get("channelScan") if isinstance(result, dict) else None
+            row_keys = {"allowingJoin", "channel", "extendedPanId", "lastHopLqi", "lastHopRssi",
+                        "nwkUpdateId", "panId", "stackProfile"}
+            rows_ok = isinstance(scan, list) and all(isinstance(row, dict) and set(row) == row_keys for row in scan)
+            failed_ok = not radio_online and isinstance(scan, dict) and "error" in scan and "note" in scan
+            assert rows_ok or failed_ok, \
+                f"unexpected channelScan (Zigbee radio online={radio_online}): {str(scan)[:400]}"
+            if radio_online:
+                # An online radio scans every 2.4 GHz Zigbee channel; one with no network heard is still a row.
+                channels = {row["channel"] for row in scan}
+                assert channels == set(range(11, 27)), \
+                    f"an online Zigbee radio's scan must cover channels 11-26, got: {sorted(channels, key=str)}"
+            assert not had_details or isinstance(result.get("zigbeeData"), dict), \
+                f"the scan read dropped zigbeeData: {str(result)[:400]}"
         # hub_call_zigbee(rebuild_network): non-idempotent mesh rebuild. Safe to trigger on a
         # no-device hub (nothing to disrupt). Resilient to a Zigbee-less hub / relay 5xx.
         assert self._resilient_radio_write(
@@ -3828,16 +3984,17 @@ class TestRunner:
         # device's keep-alive setting. Positive endpoint routing is covered in Spock.
         # The refusal itself is asserted (not just that the dispatch fired): with bypass ON the
         # gate passes and the native identity read must refuse; with bypass OFF the gate refuses.
-        # Bad shapes are refused before the device check and any radio call. enabled=True rides the
-        # combined call, so a regression that ran the enable branch would leave the radio as found.
+        # Bad shapes are refused before the device check and any radio call. enabled=False rides the
+        # combined call without confirm, so a regression that ran the disable branch stops at the
+        # confirm gate and leaves the radio as found.
         refusal = self._expect_tool_refusal(
             "hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": False, "device_id": "0"}},
             "Unknown pingDevice field(s): device_id")
         assert "Valid: deviceId, enabled" in refusal, f"pingDevice old-name refusal does not list the valid keys: {refusal[:300]}"
         self._expect_tool_refusal("hub_set_zigbee", {"pingDevice": {"deviceId": "0", "enabled": "true"}},
                                   "pingDevice.enabled must be a boolean")
-        self._expect_tool_refusal("hub_set_zigbee", {"enabled": True, "pingDevice": {"deviceId": "0", "enabled": False}},
-                                  "send it on its own call, not with pingDevice")
+        self._expect_tool_refusal("hub_set_zigbee", {"enabled": False, "pingDevice": {"deviceId": "0", "enabled": False}},
+                                  "One operation per call; got [")
         args = {"pingDevice": {"deviceId": "0", "enabled": False}}
         try:
             result = self.client.call_tool("hub_set_zigbee", args)
@@ -3861,8 +4018,8 @@ class TestRunner:
         # reset wipes a network and a firmware flash can brick hardware; the network target
         # (disconnect_wifi/disconnect_ethernet) and the cloud target (disable) would sever the test
         # hub's own connectivity / cloud MCP endpoint -- so NONE of those live actions are exercised
-        # here (see tests/BAT-v2.md; the ephemeral lane's radio-less hub runs the reset in the next
-        # test). Assert only the safety gate: calling the
+        # here (see tests/BAT-v2.md; the ephemeral lane's radio-less hub runs the refusals in the next
+        # test). Assert only refusals made before any hub call. First, the
         # radio reset WITHOUT confirm is refused. confirm is a REQUIRED schema param, so the refusal
         # surfaces as an isError result ("Missing required parameter: confirm") that call_tool raises,
         # OR a raised McpError/-32602 -- accept either. Nothing is ever actually reset.
@@ -3880,14 +4037,17 @@ class TestRunner:
                           for s in ("confirm", "safety check", "required parameter"))
         assert refused, \
             f"hub_call_destructive_ops reset without confirm must be refused by the safety gate, got: {detail}"
-        # A batch firmware run without its target nodes is refused before anything is flashed.
+        # A batch firmware run without its target nodes is refused before anything is flashed. It is sent
+        # without confirm: should the argument check let it through, the gate still refuses it.
         self._expect_tool_refusal("hub_call_destructive_ops", {"target": "zwave", "action": "device_firmware_batch_start",
-                                                               "nodeId": "4", "confirm": True}, "batch.nodeIds")
+                                                               "nodeId": "4", "fileName": "fw.otz", "confirm": False},
+                                  "zwave device_firmware_batch_start requires batch.nodeIds.")
 
     @test("diagnostics", ephemeral_only=True)
     def test_radio_ops_report_the_hubs_refusal(self) -> None:
-        """A Z-Wave reset, a device firmware abort and a Zigbee firmware update the hub does not
-        carry out are reported as failed, with the hub's answer.
+        """A Z-Wave reset and a device firmware abort the hub does not carry out are reported as
+        failed, with the hub's answer. A Zigbee firmware update the hub does not offer is refused
+        before anything is sent.
         Ephemeral lane only: its hub has no radios, so nothing is reset or flashed. On a hub with
         a radio a confirmed reset unpairs every device, and a hub that supports the Zigbee update
         would flash its radio."""
@@ -3908,10 +4068,10 @@ class TestRunner:
         assert (abort.get("response") or {}).get("success") is False and str(abort.get("error")).startswith("Abort failed: "), \
             f"a firmware abort the hub refused was not reported as failed: {abort}"
         flash = refused({"target": "zigbee", "action": "zigbee_firmware"})
-        assert (flash.get("response") or {}).get("success") is False \
-            and str(flash.get("error")).startswith("The hub did not update the Zigbee firmware: "), \
-            f"a Zigbee firmware update the hub refused was not reported as failed: {flash}"
-        print("    RADIO_OPS the hub's refusals of a reset, a firmware abort and a Zigbee update are reported as failures")
+        assert str(flash.get("error")).startswith("Not started: ") and "Nothing was changed." in str(flash.get("error")), \
+            f"a Zigbee firmware update on a hub without a Zigbee radio was not refused before sending: {flash}"
+        print("    RADIO_OPS the hub's refusals of a reset and a firmware abort are reported as failures; "
+              "a Zigbee update the hub does not offer is refused before sending")
 
     @test("native_apps")
     def test_set_native_app_guide_meta_call_via_gateway(self) -> None:
@@ -3923,15 +4083,248 @@ class TestRunner:
             return self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": args})
 
         help_result = call({})
-        assert help_result.get("operations") == ["create", "update", "form"] and help_result.get("usage"), \
+        assert help_result.get("operations") == ["create", "update", "form", "group", "set_type", "config"] and help_result.get("usage"), \
             f"hub_set_native_app help is missing its operations: {help_result}"
         schema = call({"operation": "update", "appId": 999999999})
         assert schema.get("confirmRequired") is True and (schema.get("inputSchema") or {}).get("properties", {}).get("args"), \
             f"update without confirm should return its schema, not touch app 999999999: {schema}"
+        for operation, key in (("group", "groups"), ("set_type", "appTypeId"), ("config", "config")):
+            schema = call({"operation": operation})
+            assert schema.get("confirmRequired") is True and schema["inputSchema"]["properties"]["args"]["required"] == [key], \
+                f"{operation} without confirm should return its schema: {schema}"
+        # This server's own app is refused before the confirm check. confirm=false, so a broken refusal still changes nothing.
+        self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": int(self.client.app_id),
+                                                         "args": {"appTypeId": 1}, "confirm": False}, "cannot target the MCP Rule Server app itself")
         # An old snake_case key inside args is refused, before anything runs, with the valid keys listed.
-        refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "notifier"}},
+        refusal = self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"app_type": "Notifications"}},
                                             "Unknown args property: app_type")
         assert "appType" in refusal, f"nested old-name refusal does not list appType: {refusal[:300]}"
+
+    @test("native_apps")
+    def test_set_native_app_group_child_apps(self) -> None:
+        """group saves the Rule Machine parent's child-app groups as read from childAppGroups plus one, relays the hub's refusals,
+        and the finally puts the original list back."""
+        app_id = self._create_native_rule("GroupChild", [native_log("group fixture")])
+        parent = original = None
+        try:
+            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(app_id))
+            parent = int(row["parentId"])
+            config = self.client.call_tool("hub_get_app_config", {"appId": parent})
+            assert isinstance(config.get("childAppGroups"), list), f"the parent's read carries no childAppGroups: {config.get('childAppGroupsNote') or config.get('responseLimitNote')}"
+            original = config["childAppGroups"]
+            name = f"{PREFIX}Group"
+            keep = [g for g in original if g["name"] != name]
+            result = self._native_app("group", {"groups": [*keep, {"name": name, "appIds": [app_id]}]}, parent)
+            assert result.get("success") is True and result.get("previousGroups") == original, result
+            made = next(g for g in result["groups"] if g["name"] == name)
+            assert made["appIds"] == [int(app_id)] and made.get("id"), result
+            stored = self.client.call_tool("hub_get_app_config", {"appId": parent})["childAppGroups"]
+            assert made in stored and len(stored) == len(keep) + 1, stored
+            for bad, reason in (([{"name": "A", "appIds": [parent]}], "App is not a direct child of this parent"),
+                                ([{"name": "A", "appIds": [app_id]}, {"name": "B", "appIds": [app_id]}], "An app can only appear in one group"),
+                                ([{"name": "", "appIds": []}], "Every group needs a name"),
+                                ([{"id": 2147483000, "name": "A", "appIds": []}], "App collection does not belong to this parent")):
+                refused = self._native_app("group", {"groups": bad}, parent, refused=True)
+                assert reason in refused["error"] and not refused.get("partial"), refused
+            assert self.client.call_tool("hub_get_app_config", {"appId": parent})["childAppGroups"] == stored, "a refused list changed the groups"
+            # Undoing a removal: the hub refuses the removed group's old id and takes the same group without it.
+            before = self._native_app("group", {"groups": [g for g in stored if g != made]}, parent)["previousGroups"]
+            refused = self._native_app("group", {"groups": before}, parent, refused=True)
+            assert "App collection does not belong to this parent" in refused["error"], refused
+            undone = self._native_app("group", {"groups": [{k: v for k, v in g.items() if g != made or k != "id"} for g in before]}, parent)
+            again = next(g for g in undone["groups"] if g["name"] == name)
+            assert again["appIds"] == made["appIds"] and len(undone["groups"]) == len(stored), undone
+            missing = self._native_app("group", {"groups": []}, 999999999, refused=True)
+            assert "could not be read: Installed app not found" in missing["error"], missing
+            # Refused before any write. Disabling this server's own app is refused too; only the unit specs try that,
+            # because the tool has no confirm and a broken refusal would cut this hub off.
+            self._expect_tool_refusal("hub_set_app_disabled", {"appId": app_id, "disabled": "yes"}, "disabled must be true or false")
+            self._expect_tool_refusal("hub_set_app_disabled", {"appId": 999999999, "disabled": True}, "App 999999999 not found: This app could not be found")
+            self._expect_tool_refusal("hub_delete_native_app", {"appId": 999999999, "confirm": True}, "App 999999999 not found: This app could not be found")
+        finally:
+            if original is not None:
+                with self._teardown_step(f"restoring the child-app groups of app {parent}"):
+                    restored = self._native_app("group", {"groups": [g for g in original if g["name"] != f"{PREFIX}Group"]}, parent, tolerant=True)
+                    if restored.get("success") is not True:
+                        print(f"  [WARN] the child-app groups of app {parent} were not restored: {restored}")
+            with self._teardown_step(f"deleting app {app_id}"):
+                self._delete_native(app_id)
+
+    SET_TYPE_APP = """definition(name: "BAT_E2E_SetType", namespace: "mcptest", author: "ci",
+    description: "Throwaway app code for the app type change", category: "Utility", iconUrl: "", iconX2Url: "")
+
+preferences {
+    page(name: "mainPage", title: "VARIANT", install: true, uninstall: true) { section { input "keepMe", "text", title: "Kept" } }
+}
+
+def installed() {}
+def updated() {}
+"""
+
+    @test("native_apps")
+    def test_set_native_app_set_type_and_config_refusals(self) -> None:
+        """set_type moves a throwaway user app to a second throwaway type: the new code's page renders, the setting is kept, and a
+        repeat changes nothing. Its refusals, and config's on an app without one, run on the same fixture."""
+        made: dict = {}
+        target = None
+        try:
+            app_id = self._create_throwaway_app(self.SET_TYPE_APP.replace("VARIANT", "Old code"), made)
+            created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {
+                "source": self.SET_TYPE_APP.replace("VARIANT", "New code").replace("SetType", f"SetType2-{time.time_ns()}"), "confirm": True}})
+            target = created.get("appId")
+            assert target, f"creating the target app code failed: {created}"
+            assert self._native_app("update", {"fields": {"keepMe": "kept"}}, app_id).get("success") is True
+
+            rows = self._installed_app_rows()
+            own_type = next(r["appTypeId"] for r in rows if str(r.get("id")) == str(self.client.app_id))
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": int(app_id), "args": {"appTypeId": int(own_type)}, "confirm": True},
+                                      "is the MCP Rule Server's own app type")
+            built_in = next(r for r in rows if r.get("user") is False)
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": int(built_in["id"]), "args": {"appTypeId": int(target)}, "confirm": True},
+                                      "only a user app can change its type")
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "set_type", "appId": 999999999, "args": {"appTypeId": int(target)}, "confirm": True},
+                                      "App 999999999 not found: This app could not be found")
+            refused = self._native_app("set_type", {"appTypeId": 2147483000}, app_id, refused=True)
+            assert "App type 2147483000 not found" in refused["error"] and not refused.get("partial"), refused
+
+            moved = self._native_app("set_type", {"appTypeId": int(target)}, app_id)
+            assert moved.get("success") is True and "SetType2-" in moved["type"] and "SetType-" in moved["previousType"], moved
+            assert moved.get("previousTypeId") and str(moved["previousTypeId"]) != str(target), moved
+            read = self.client.call_tool("hub_get_app_config", {"appId": app_id, "includeSettings": True})
+            assert read["page"].get("title") == "New code" and read["settings"].get("keepMe") == "kept", read
+            again = self._native_app("set_type", {"appTypeId": int(target)}, app_id)
+            assert again.get("success") is True and again.get("changed") is False, again
+            # A client that lost the first answer still learns what to move back to.
+            assert again.get("previousTypeId") == moved["previousTypeId"] and again.get("previousType") == moved["previousType"], again
+
+            for payload, needle in (({"appId": int(app_id), "args": {"config": {"season": "off"}}}, "has no config to write"),
+                                    ({"appId": int(app_id), "args": {"config": {}}}, "config must name at least one setting"),
+                                    ({"args": {"config": {"season": "off"}}}, "config takes either appId"),
+                                    ({"args": {"config": {"enabled": True}, "roomId": 999999999}}, "No room has id")):
+                self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "confirm": True, **payload}, needle)
+        finally:
+            self._delete_throwaway_app(made)
+            if target:
+                try:
+                    self.client.call_tool("hub_manage_code", {"tool": "hub_delete_item", "args": {"type": "app", "itemId": target, "confirm": True}})
+                except (McpError, McpToolError, requests.HTTPError) as exc:
+                    print(f"  [WARN] set_type cleanup: delete code {target} failed: {exc}")
+
+    @test("native_apps")
+    def test_set_native_app_config_climate_scheduler(self) -> None:
+        """config on a throwaway Climate Scheduler, left with season off and no thermostat: a whole area and the hub's refusals."""
+        types = self.client.call_tool("hub_list_apps", {"scope": "types", "nameFilter": "Climate scheduler"}).get("apps", [])
+        type_id = next((r["id"] for r in types if r.get("name") == "Climate scheduler"), None)
+        assert type_id, f"no Climate scheduler type listed: {types}"
+        # A failed install still returns the app it made, and no sweep would find this one: a built-in type without the test prefix.
+        made = self.client.call_tool_result("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": int(type_id), "confirm": True}})
+        app_id = made.get("instanceAppId")
+        assert app_id, made
+        try:
+            assert made.get("success") is True, made
+            before = self.client.call_tool("hub_get_app_config", {"appId": app_id})
+            assert before["config"]["season"] == "off" and isinstance(before.get("configStatus"), dict), before
+            areas = [{**before["config"]["areas"][0], "name": "BAT area"}]
+            saved = self._native_app("config", {"config": {"areas": areas}}, app_id)
+            assert saved.get("success") is True and saved.get("configApplied") == ["areas"], saved
+            assert saved.get("previousConfig") == {"areas": before["config"]["areas"]}, saved
+            after = self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"]
+            assert after == {**before["config"], "areas": areas}, after
+            for config, reason in (({"season": "bananas"}, "Invalid version, temperature unit, or season."),
+                                   ({"areas": [{**areas[0], "thermostats": [{"deviceId": "999999999", "heat": True, "cool": True}]}]}, "Thermostat 999999999 is missing")):
+                refused = self._native_app("config", {"config": config}, app_id, refused=True)
+                assert reason in refused["error"] and not refused.get("partial"), refused
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "appId": int(app_id), "args": {"config": {"bogus": 1}}, "confirm": True},
+                                      "Unknown config key: bogus")
+            assert self.client.call_tool("hub_get_app_config", {"appId": app_id})["config"] == after, "a refused config changed the settings"
+        finally:
+            with self._teardown_step(f"deleting Climate Scheduler {app_id}"):
+                self._delete_native(app_id, inline=True)
+
+    @test("native_apps")
+    def test_set_native_app_config_room_occupancy(self) -> None:
+        """Room Occupancy Lighting on a throwaway room: the refusals, on, a setting through update, off, restored, disabled."""
+        parent_type = "Room Occupancy Lighting Parent"
+        name = f"{PREFIX}RoomOccupancy"
+        for stale in self.client.call_tool("hub_list_rooms").get("rooms", []):
+            if stale.get("name") == name:
+                self._native_app("config", {"roomId": int(stale["id"]), "config": {"enabled": False}}, tolerant=True)
+                self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(stale["id"]), "confirm": True}})
+        had_parent = any(r.get("type") == parent_type for r in self._installed_app_rows())
+        room = self.client.call_tool("hub_manage_rooms", {"tool": "hub_create_room", "args": {"name": name, "confirm": True}})["room"]
+        room_id = int(room["id"])
+
+        def refusal(config: dict, needle: str) -> None:
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "config", "args": {"roomId": room_id, "config": config}, "confirm": True}, needle)
+
+        try:
+            refusal({"enabled": "yes"}, "config takes enabled, true or false")
+            refusal({"enabled": True, "logging": True}, "change the settings with operation:'update'")
+            idle = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
+            assert idle.get("success") is True and idle.get("changed") is False, idle
+
+            on = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
+            assert on.get("success") is True and on.get("enabled") is True and on.get("appId"), on
+            # Some firmware answers this switch with HTTP 500 though the room turns on: the result then holds that answer.
+            assert ("hubMessage" in on) == ("(hubMessage)" in on["note"]), on
+            app_id = on["appId"]
+            same = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})
+            assert same.get("success") is True and same.get("changed") is False and same.get("appId") == app_id, same
+
+            def delay(room_app: int) -> str:
+                read = self.client.call_tool("hub_get_app_config", {"appId": room_app, "includeSettings": True})
+                return str((read.get("settings") or {}).get("offDelayMinutes"))
+
+            # Its settings are those of its own page, like any other app's.
+            wanted = "8" if delay(app_id) == "7" else "7"
+            written = self._native_app("update", {"fields": {"offDelayMinutes": int(wanted)}}, app_id)
+            assert written.get("success") is True and delay(app_id) == wanted, written
+
+            off = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}})
+            assert off.get("success") is True and off.get("enabled") is False, off
+            assert not self._app_still_present(app_id), f"app {app_id} outlived turning the room off"
+            backup_key = (off.get("backup") or {}).get("backupKey")
+            assert backup_key, f"the room's app was deleted without a backup: {off}"
+
+            back = self._rm_restore(backup_key)
+            assert back.get("success") is True and back.get("recreated") is True, f"the room did not come back: {back}"
+            assert delay(back["ruleId"]) == wanted, f"the room came back without its setting: {back}"
+
+            if ephemeral_lane():
+                # A disabled room app still holds its settings: config refuses it, and its restore comes back disabled.
+                live = back["ruleId"]
+
+                def disable(value: bool) -> dict:
+                    return self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_app_disabled", "args": {"appId": live, "disabled": value}})
+
+                assert disable(True).get("success") is True
+                try:
+                    refusal({"enabled": True}, f"Room Occupancy Lighting app {live} of room {room_id} is disabled")
+                    gone = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": live, "force": True, "confirm": True}})
+                    assert "hub_restore_backup" in gone["note"], gone
+                    again = self.client.call_tool("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
+                        "scope": "source", "backupKey": gone["backup"]["backupKey"], "confirm": True}})
+                    assert again.get("success") is True and again.get("recreated") is True, again
+                    live = again["ruleId"]
+                    assert "disabled again" in (again.get("note") or ""), again
+                    row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(live))
+                    assert row.get("disabled") is True, row
+                finally:
+                    # Turning the room off below refuses a disabled app.
+                    with self._teardown_step(f"enabling app {live} again"):
+                        disable(False)
+        finally:
+            with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
+                reset = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
+                if reset.get("success") is not True:
+                    print(f"  [WARN] Room Occupancy Lighting of room {room_id} was not turned off: {reset}")
+            with self._teardown_step(f"deleting room {room_id}"):
+                self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
+            # Turning a room on installs the parent app on a hub that had none.
+            with self._teardown_step(f"deleting the {parent_type} parent app"):
+                parent = None if had_parent else next((r for r in self._installed_app_rows() if r.get("type") == parent_type), None)
+                if parent:
+                    self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {"appId": int(parent["id"]), "confirm": True}})
 
     @test("devices")
     def test_get_device(self) -> None:
@@ -4912,7 +5305,7 @@ def updated() {}
             assert deleted.get("success") is True, deleted
             self.created_device_dnis.remove(dni)
             assert str(app_id) in [row.get("id") for row in deleted.get("appsUsing") or []], deleted
-            assert any("removed the device from" in str(w) for w in deleted.get("warnings") or []), deleted
+            assert any("removeMissingDevices" in str(w) for w in deleted.get("warnings") or []), deleted
 
             gone = self.client.call_tool("hub_manage_destructive_ops", {
                 "tool": "hub_delete_device", "args": {"deviceId": child_id, "confirm": True, "acknowledgeAppsUsing": True}})
@@ -5028,6 +5421,16 @@ def updated() {}
 
     @test("virtual_device_lifecycle")
     def test_create_virtual_switch(self) -> None:
+        # A refused write is on record, with success false and why it was refused. The missing
+        # command is refused before any device lookup, so no device is needed.
+        def command_rows() -> list:
+            return [r for r in self.client.call_tool("hub_get_info", {}).get("recentWrites") or []
+                    if r.get("tool") == "hub_call_device_command"]
+        seen = {r.get("startedAt") for r in command_rows()}
+        self._expect_tool_refusal("hub_call_device_command", {"deviceId": "1"}, "command is required")
+        refused = [r for r in command_rows() if r.get("startedAt") not in seen]
+        assert refused and refused[0].get("status") == "finished_with_error" and refused[0].get("success") is False \
+            and "command is required" in str(refused[0].get("error")), f"recentWrites must say why the write was refused: {refused}"
         # Write ids already logged, so the records asserted below belong to this create alone.
         prior_write_ids = {(e.get("details") or {}).get("writeId") for e in self.client.call_tool(
             "hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100}).get("entries", [])}
@@ -6144,7 +6547,7 @@ def updated() {}
 
     # -----------------------------------------------------------------------
     # GROUP 4b: native_apps -- the hub_set_rule / hub_set_native_app split
-    # plus basic_rule create, button_rule create through its controller, and the
+    # plus Basic Rule create, Button Rule create through its controller, and the
     # create/update/form operations of the generic tool, end-to-end against the live hub.
     # These drive the NATIVE Rule Machine + classic SmartApp surface that appears
     # in Hubitat's own UI. The legacy custom rule engine is off for the whole suite.
@@ -6154,6 +6557,16 @@ def updated() {}
     def _untrack_native_app(self, app_id) -> None:
         if str(app_id) in self.created_native_app_ids:
             self.created_native_app_ids.remove(str(app_id))
+
+    @staticmethod
+    @contextmanager
+    def _teardown_step(what: str):
+        """One cleanup step in a finally: a failure is printed, never raised, so the test keeps its own result
+        and the next step still runs. Nothing is sent again."""
+        try:
+            yield
+        except (McpError, requests.RequestException) as exc:
+            print(f"  [WARN] (cleanup) {what} failed: {exc}")
 
     def _native_app(self, operation: str, args: dict, app_id: Any = None, *,
                     refused: bool = False, tolerant: bool = False) -> dict:
@@ -6174,7 +6587,7 @@ def updated() {}
     @staticmethod
     def _native_app_done(form: dict) -> dict:
         """A sub-page's Done: back to the previous page, else the app's own Done."""
-        rows = [c for c in form.get("controls") or [] if c.get("kind") == "navigation" and c.get("value") == "Done"]
+        rows = [c for c in form_controls(form) if c.get("kind") == "navigation" and c.get("value") == "Done"]
         rows.sort(key=lambda c: c.get("name") != "_action_previous")
         assert rows, f"the page offers no Done control: {form.get('controls')}"
         return rows[0]
@@ -6310,6 +6723,16 @@ def updated() {}
         label = str(app_obj.get("label") or app_obj.get("name") or "")
         assert "_Renamed" in label, f"hub_set_native_app rename did not land; label={label!r} (cfg keys: {list(cfg.keys())})"
 
+        # This server's own app is refused before anything runs. confirm=false, so a broken refusal still deletes nothing.
+        try:
+            own = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app",
+                "args": {"appId": int(self.client.app_id), "force": True, "confirm": False}})
+        except McpToolError as exc:
+            own = _tool_error_payload(exc)
+        else:
+            raise AssertionError(f"hub_delete_native_app on this server's own app was not refused: {own}")
+        assert "cannot target the MCP Rule Server app itself" in str(own.get("error")), own
+
         # DELETE -- the delete contract for a rule: created through the RM gateway, deleted through the native
         # gateway (the tool is listed in both), gone from the rule list. On a 504 verify by absence.
         dw = self._soft_write(
@@ -6345,8 +6768,7 @@ def updated() {}
 
     @test("native_apps")
     def test_set_native_app_basic_rule_lifecycle(self) -> None:
-        # basic_rule is a registered appType (a classic dynamicPage app, not a
-        # Vue SPA). Create through the Basic Rules page, edit a setting -- which must
+        # A Basic Rule is a classic dynamicPage app, not a Vue SPA. Create through the Basic Rules page, edit a setting -- which must
         # NOT poison the page with the "For input string: updateRule" error -- then
         # delete. Its first page renders no label input, so the create takes no name
         # and a dropped response is matched by the Basic Rule it added.
@@ -6356,16 +6778,51 @@ def updated() {}
         before = basic_rules()
         # A create its first page refuses (a field the page does not render) removes the child it
         # made and returns success:false, so the hub gains no Basic Rule.
-        refused = self._native_app("create", {"appType": "basic_rule", "fields": {"nope": 1}}, refused=True)
+        refused = self._native_app("create", {"appType": "Basic Rules", "fields": {"nope": 1}}, refused=True)
         assert "removed" in str(refused.get("error")), refused
         assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
         left = basic_rules() - before
         assert not left, f"a refused Basic Rule create left app(s) {sorted(left)} behind: {refused}"
+        # The app types come from the hub: create without confirm lists them, and the parent's page names its children.
+        offered = self.client.call_tool("hub_set_native_app", {"operation": "create"}).get("appTypes") or []
+        assert {"Basic Rules", "Groups and Scenes", "Rule Machine"} <= set(offered), offered
+        for wrong, said in (({"appType": "E2E No Such App"}, "no built-in app named 'E2E No Such App'"),
+                            ({"appType": "Basic Rules", "parentId": 999999999}, "parentId 999999999 is not an installed 'Basic Rules' app"),
+                            ({"name": "x"}, "create requires appType"),
+                            ({"appType": "Visual Rules Builder", "name": "x"}, "hub_set_visual_rule")):
+            self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": wrong, "confirm": True}, said)
+        self._expect_tool_refusal("hub_set_native_app", {"operation": "create", "args": {"appType": "Room Occupancy Lighting Parent"}, "confirm": True},
+                                  "use operation:'config'")
+        # An app that makes no child apps is itself what create makes; one whose Done the hub refuses is removed.
+        installed = {r.get("type") for r in self._installed_app_rows()}
+        # The hub decides whether there can be another: Preference Manager yes, Mode Manager no.
+        if "Preference Manager" in offered:
+            singles = []
+            for _ in range(2):
+                single = self._native_app("create", {"appType": "Preference Manager"}, tolerant=True)
+                if single.get("appId"):
+                    self.created_native_app_ids.append(str(single["appId"]))
+                    singles.append(single["appId"])
+                assert single.get("success") is True and single.get("appType") == "Preference Manager", single
+            assert len(set(singles)) == 2, singles
+            for one in singles:
+                self._delete_native(one, inline=True)
+        if "Mode Manager" in installed:
+            kept = self._native_app("create", {"appType": "Mode Manager"}, refused=True)
+            assert "it has already" in str(kept.get("error")), kept
+        if "Comfort Engine" in offered and "Comfort Engine" not in installed:
+            incomplete = self._native_app("create", {"appType": "Comfort Engine"}, tolerant=True)
+            if incomplete.get("appId"):
+                self.created_native_app_ids.append(str(incomplete["appId"]))
+            assert incomplete.get("success") is False and "The new app was removed" in str(incomplete.get("error")), incomplete
+            assert "Comfort Engine" not in {r.get("type") for r in self._installed_app_rows()}, incomplete
+        unsettled = self._native_app("create", {"appType": "Groups and Scenes"}, refused=True)
+        assert "Scene-1.2" in (unsettled.get("childTypes") or []) and "childType" in str(unsettled.get("error")), unsettled
         cw = self._soft_write(
-            lambda: self._native_app("create", {"appType": "basic_rule"}),
+            lambda: self._native_app("create", {"appType": "Basic Rules"}),
             lambda: next((str(r.get("id")) for r in self._installed_app_rows()
                           if r.get("type") == "Basic Rule-1.0" and str(r.get("id")) not in before), None),
-            "basic_rule create",
+            "Basic Rule create",
         )
         if cw["relayDropped"]:
             assert cw["committed"], "basic_rule create lost to relay 504 and never committed"
@@ -6383,6 +6840,13 @@ def updated() {}
             # a Vue-SPA redirect that would silently swallow writes).
             cfg = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": app_id}})
             assert (cfg.get("app") or {}).get("name") == "Basic Rule-1.0", f"unexpected Basic Rule config: {cfg}"
+            # A Basic Rule takes its name when its page is finished, so a named clone of this one says it has none yet.
+            named = self.client.call_tool_result("hub_manage_native_rules_and_apps", {"tool": "hub_clone_native_app", "args": {
+                "appId": app_id, "newName": f"{PREFIX}BasicCopy", "confirm": True}})
+            if named.get("newAppId"):
+                self.created_native_app_ids.append(str(named["newAppId"]))
+            assert named.get("success") is True and named.get("partial") is True, named
+            assert "takes its name when its page is finished" in named["note"], named
 
             # hub_get_rule reads a Basic Rule: its health (broken is null -- a Basic Rule has no broken flag;
             # a new one was never paused) and its settings, with no note sending the caller elsewhere.
@@ -6461,6 +6925,16 @@ def updated() {}
             assert not (rb.get("settings") or {}).get("trigger"), \
                 f"the Basic Rule still carries the trigger set after its backup: {rb.get('settings')}"
 
+            # Only a finished rule shows "Paused" in its label.
+            for step in ({"trigCapab": "Switch"}, {"switchDev": [int(switch_id)]}, {"trigger": "Turns on"},
+                         {"action1": "Turn on"}, {"device1": [int(switch_id)]}):
+                self._native_app("update", {"fields": step}, app_id)
+
+            def named(app: Any) -> tuple:
+                """The name the rule keeps, and how often its label says Paused."""
+                read = self.client.call_tool("hub_get_app_config", {"appId": int(app), "includeStatus": True, "stateKeys": ["appName"]})
+                return next((s["value"] for s in read.get("appState") or [] if s["name"] == "appName"), None), read["appLabel"].count("Paused")
+
             # Rule Machine's Pause/Resume Rules action pauses a Basic Rule by setting its paused state ("Pause or
             # Resume?" off pauses). Run through hub_call_rule, it leaves hub_get_rule reading the Basic Rule paused.
             pauser, _ = self._rm_rule("BasicPauser", [self._rm_action("rulesActs", "getPauseResumeRules", [
@@ -6471,6 +6945,8 @@ def updated() {}
                 self._rm_wait(lambda: self._rm_health(app_id).get("paused") is True, what="Basic Rule paused")
             finally:
                 self._delete_native(pauser)
+            paused_name = named(app_id)
+            assert paused_name[0] and "Paused" not in paused_name[0] and paused_name[1] == 1, paused_name
 
             # A deleted Basic Rule restores as a new app finished with Done, never updateRule.
             dele = self.client.call_tool("hub_manage_native_rules_and_apps", {
@@ -6479,11 +6955,15 @@ def updated() {}
             assert dele.get("success") is True and del_key, f"deleting the Basic Rule returned no backup: {dele}"
             self._untrack_native_app(app_id)
             app_live = False
-            back = self.client.call_tool("hub_manage_backup", {
+            back = self.client.call_tool_result("hub_manage_backup", {
                 "tool": "hub_restore_backup", "args": {"scope": "source", "backupKey": del_key, "confirm": True}})
-            recreated_id = back.get("ruleId")
+            recreated_id = back.get("importedAppId") or back.get("ruleId")
             assert back.get("success") is True and back.get("recreated") is True and recreated_id, \
                 f"the deleted Basic Rule was not recreated: {back}"
+            # It was paused, and it comes back paused from the hub's export in its backup.
+            assert not back.get("partial") and back.get("restoredVia") == "nativeImport", back
+            assert self._rm_health(recreated_id).get("paused") is True, back
+            assert named(recreated_id) == paused_name, f"the restore changed the rule's name: {named(recreated_id)} was {paused_name}"
             rb = self.client.call_tool("hub_read_apps_code", {
                 "tool": "hub_get_app_config", "args": {"appId": int(recreated_id)}})
             assert not (rb.get("app") or {}).get("configPageError") and not rb.get("configPageError"), \
@@ -6494,6 +6974,54 @@ def updated() {}
             leftover = recreated_id or (app_id if app_live else None)
             if leftover:
                 self._delete_native(int(leftover), gateway="hub_manage_native_rules_and_apps", inline=True)
+
+    @test("native_apps")
+    def test_deleted_hsm_rule_is_restored(self) -> None:
+        # HSM makes its rules on its Custom page, not on its main page. The rule is never armed.
+        motion = self._ensure_perm_fixture("motion")
+        rows = self._installed_app_rows()
+        parent = next((str(r["id"]) for r in rows if r.get("type") == "Hubitat® Safety Monitor"), None)
+        added = parent is None
+        if added:
+            parent = str(self._native_app("create", {"appType": "Hubitat® Safety Monitor"})["appId"])
+            self.created_native_app_ids.append(parent)
+        try:
+            refused = self._native_app("create", {"appType": "Hubitat® Safety Monitor", "childType": "HSM Rule"}, refused=True)
+            assert "operation:'form'" in str(refused.get("note")), refused
+            form = self._native_app_form(parent, {"kind": "open", "page": "configCustom"})
+            made = self._native_app_form(parent, self._native_app_step(form, control=self._rm_control(form, kind="create_child")))
+            rule_id = str(made["createdAppId"])
+            self.created_native_app_ids.append(rule_id)
+            form = self._native_app_form(rule_id, {"kind": "open"})
+            for fields in ({"origLabel": f"{PREFIX}HsmRule"}, {"devType": "Motion Sensor"},
+                           {"XMotion_Sensor": [motion]}, {"firstMotion Sensor": True, "everyX": 5}):
+                form = self._native_app_form(rule_id, self._native_app_step(form, fields=fields))
+            self._native_app_form(rule_id, self._native_app_step(form, control=self._native_app_done(form)))
+
+            def settings(app_id: str) -> dict:
+                return self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {
+                    "appId": app_id, "includeSettings": True}}).get("settings") or {}
+
+            before = settings(rule_id)
+            assert set(before.get("XMotion_Sensor") or {}) == {motion} and before.get("everyX") == "5", before
+            deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_delete_native_app", "args": {
+                "appId": int(rule_id), "force": True, "confirm": True}})
+            self._untrack_native_app(rule_id)
+            restored = self.client.call_tool_result("hub_restore_backup", {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+            # A failed restore names its copy importedAppId.
+            new_id = str(restored.get("importedAppId") or restored.get("ruleId") or rule_id)
+            if new_id != rule_id:
+                self.created_native_app_ids.append(new_id)
+            assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
+            row = next(r for r in self._installed_app_rows() if str(r["id"]) == new_id)
+            assert (row.get("type"), str(row.get("parentId"))) == ("HSM Rule", parent), row
+            assert settings(new_id) == before, (before, settings(new_id))
+            self._delete_native(new_id, inline=True)
+        finally:
+            if added:
+                with self._teardown_step(f"deleting Hubitat Safety Monitor {parent}"):
+                    self._delete_native(parent, inline=True)
 
     @test("native_apps")
     def test_set_native_app_room_lighting_lifecycle(self) -> None:
@@ -6508,9 +7036,9 @@ def updated() {}
         omni = self._ensure_perm_fixture("omni")
         create_label = f"{PREFIX}RoomLights"
         cw = self._soft_write(
-            lambda: self._native_app("create", {"appType": "room_lighting", "name": create_label}),
+            lambda: self._native_app("create", {"appType": "Room Lighting", "name": create_label}),
             lambda: self._find_app_id_by_label(create_label),
-            "room_lighting create",
+            "Room Lighting create",
         )
         if cw["relayDropped"]:
             assert cw["committed"], f"room_lighting create lost to relay 504 and never committed ({create_label})"
@@ -6587,6 +7115,7 @@ def updated() {}
                 f"luxOff should hold the page default 100, not blank: {off_settings.get('luxOff')}"
 
             self._room_lighting_oversized_page(app_id)
+            self._room_lighting_restore_keeps_level()
         finally:
             dw = self._soft_write(
                 lambda: self.client.call_tool("hub_manage_native_rules_and_apps", {
@@ -6630,6 +7159,54 @@ def updated() {}
             ids.append(found[label])
         return ids
 
+    def _room_lighting_restore_keeps_level(self) -> None:
+        # Room Lights keeps its light levels and its pause in app state, which a settings replay cannot write: a
+        # deleted app comes back from the hub's own export in its backup. The dimmer is at another level by then,
+        # because a new Room Lights app takes the lights' current levels.
+        dimmer = self._ensure_scaffold_dimmers(1)[0]
+
+        def level(value: int) -> None:
+            self._write_once(None, "hub_call_device_command", {
+                "deviceId": dimmer, "command": "setLevel", "parameters": [str(value)]}, f"dimmer level {value}")
+
+        def app_state(app: Any) -> dict:
+            cfg = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_app_config", "args": {"appId": app, "summary": True, "includeStatus": True}})
+            return {row.get("name"): row.get("value") for row in cfg.get("appState") or []}
+
+        made = self._write_once("hub_manage_native_rules_and_apps", "hub_set_native_app", {
+            "operation": "create", "args": {"appType": "Room Lighting", "name": f"{PREFIX}RoomLightsLevel"}, "confirm": True},
+            "room lights level create")
+        app_id = made.get("appId")
+        assert app_id, made
+        self.created_native_app_ids.append(str(app_id))
+        wr = self._native_app("update", {"fields": {"roomDevsL": [dimmer]}}, app_id)
+        assert wr.get("success") is True, wr
+        level(20)
+        # Capture stores the light's level in the app; the page's own Pause button pauses it.
+        self._native_app_form(app_id, {"kind": "open", "page": "onDevicesPage", "from": "mainPage"},
+                              {"kind": "submit", "expectPage": "onDevicesPage", "activate": "capture.0||"},
+                              {"kind": "submit", "expectPage": "onDevicesPage", "activate": "_action_previous|Done|"},
+                              {"kind": "submit", "expectPage": "mainPage", "activate": "pause||"},
+                              {"kind": "submit", "expectPage": "mainPage", "activate": "_action_update|Done|"})
+        level(70)
+        before = app_state(app_id)
+        assert before["capDevs0"][dimmer]["dimVal"] == 20 and before.get("paused") is True, before
+        deleted = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "confirm": True})
+        assert deleted.get("success") is True, deleted
+        self._untrack_native_app(app_id)
+        restored = self.client.call_tool_result("hub_restore_backup", {
+            "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+        # A failed restore names its copy importedAppId; ruleId is then the deleted app.
+        if restored.get("importedAppId") or restored.get("ruleId"):
+            self.created_native_app_ids.append(str(restored.get("importedAppId") or restored["ruleId"]))
+        assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
+        after = app_state(restored["ruleId"])
+        assert after["capDevs0"] == before["capDevs0"] and after.get("paused") is True, (before, after)
+        gone = self.client.call_tool("hub_delete_native_app", {"appId": restored["ruleId"], "force": True, "confirm": True})
+        assert gone.get("success") is True, gone
+        self._untrack_native_app(restored["ruleId"])
+
     def _room_lighting_oversized_page(self, app_id: Any) -> None:
         # With enough devices and modes, onDevicesPage is past the form engine's per-page bounds (256 controls /
         # 24 KiB kept). It runs within the call that returned it but is not kept for a later call: the reply says
@@ -6671,18 +7248,15 @@ def updated() {}
         sched = self._native_app_field(opened, "schedTypeL")
         assert "description" not in sched and sched.get("value") == "Hub Modes" and sched.get("options"), sched
         assert opened["notRetained"]["controls"] > 256, opened["notRetained"]
-        # Every control but the one named in controlsFor is compact; the named one keeps every key, kind included.
-        compact_keys = {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"}
-        loose = [c for c in opened["controls"] if c["controlId"] != button_id and not set(c) <= compact_keys]
-        assert not loose, f"controls not in compact form: {loose[:3]}"
-        assert len(opened["controls"]) == opened["notRetained"]["controls"] and "controlIds" not in opened, \
+        lean_keys = {"controlId", "title", "kind", "page", "confirmation", "submitOnChange", "disabled"}
+        loose = [c for c in opened["controls"] if not set(c) <= lean_keys]
+        assert not loose, f"controls carrying more than a caller needs: {loose[:3]}"
+        assert len(form_controls(opened)) == opened["notRetained"]["controls"] and "controlIds" not in opened, \
             f"every control should be listed: {len(opened['controls'])} of {opened['notRetained']['controls']}"
-        button = next((c for c in opened["controls"] if c["controlId"] == button_id), None)
+        button = next((c for c in form_controls(opened) if c["controlId"] == button_id), None)
         assert button and "Will Be Activated" in button["title"] and "..." not in button["title"], \
             f"sw~{device}~{mode} not found whole, or not active: {button}"
-        assert button.get("name") == f"sw~{device}~{mode}" and button.get("kind") == "button" \
-            and {"controlId", "name", "title", "kind", "submitOnChange", "disabled"} <= set(button), \
-            f"the named control should come back whole: {button}"
+        assert button["name"] == f"sw~{device}~{mode}" and button["kind"] == "button", button
 
         # Nothing is kept, so a later submit is refused before anything is sent, and says why.
         later = self._native_app("form", {"steps": [{"kind": "submit", "expectPage": "onDevicesPage",
@@ -6763,7 +7337,7 @@ def updated() {}
         created = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"source": unique, "confirm": True}})
         made["code"] = created.get("appId")
         assert made["code"], f"creating the throwaway app code failed: {created}"
-        inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
+        inst = self.client.call_tool_result("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
         made["instance"] = inst.get("instanceAppId")
         assert inst.get("committed") is True and made["instance"], f"creating the throwaway app instance failed: {inst}"
         return made["instance"]
@@ -6820,7 +7394,7 @@ def updated() {}
             assert [(f.get("name"), f.get("type")) for f in fields] == [("note1", "text")] and all("description" not in f for f in fields), \
                 f"the text field was dropped or is not in compact form: {fields}"
             assert "pressed: b7" in " ".join(map(str, result.get("messages") or [])), f"the page's status message was dropped: {result.get('messages')}"
-            controls = {c.get("controlId"): c for c in result.get("controls") or []}
+            controls = {c.get("controlId"): c for c in form_controls(result)}
             b7 = str((controls.get("b7||") or {}).get("title"))
             assert len(controls) == 301 and "controlIds" not in result, \
                 f"an oversized reply should keep every control with a shortened title: {sorted(result)}"
@@ -6850,7 +7424,7 @@ def updated() {}
                                       app_id, tolerant=True)
             assert not second.get("responseTooLarge"), f"the second kept-page reply was replaced for its size: {sorted(second)}"
             assert second.get("success") is True, f"a submit against the kept page failed: {sorted(second)}"
-            title = next((str(c.get("title")) for c in second.get("controls") or [] if c.get("controlId") == "press||"), "")
+            title = next((str(c.get("title")) for c in form_controls(second) if c.get("controlId") == "press||"), "")
             assert "pressed: 2" in title, f"the second press should run against the kept page: {title!r}"
 
             info = self.client.call_tool("hub_get_info", {})
@@ -6919,7 +7493,7 @@ def updated() {}
                 and "Open the native form first" in str(stale.get("error")), f"another caller's submit should drop this caller's page: {stale}"
             # Client tokens fill the shared cache with pages of a second instance, which a submit to the first leaves
             # alone: the client token and up to seven more, stopping early if a stray workflow already fills a slot.
-            inst = self.client.call_tool("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
+            inst = self.client.call_tool_result("hub_manage_code", {"tool": "hub_create_app", "args": {"codeAppId": made["code"], "confirm": True}})
             other_app = inst.get("instanceAppId")
             assert inst.get("committed") is True and other_app, f"creating the second instance failed: {inst}"
             fillers = [client]
@@ -6940,7 +7514,7 @@ def updated() {}
                     break
 
             def press_title(reply: dict) -> str:
-                return next((str(c.get("title")) for c in reply.get("controls") or [] if c.get("controlId") == "press||"), "")
+                return next((str(c.get("title")) for c in form_controls(reply) if c.get("controlId") == "press||"), "")
 
             # The suite's open is not kept: the reply says the cache is full and is not compact, and a later submit
             # is refused, saying why.
@@ -7225,7 +7799,7 @@ def updated() {
             modes = self._native_app_field(form, "mode[mode]")
             assert str(label.get("value")).startswith("Deadman Test Target Form Defaults") and modes.get("multiple") is True and modes.get("options"), \
                 f"the default fields should carry the app's name and the hub's modes: {label} {modes}"
-            assert not form.get("unsupported") or all("label" not in str(u) for u in form["unsupported"]), form["unsupported"]
+            assert all(u.get("label") != "label" for u in form.get("unsupported") or []), form["unsupported"]
             mode_id = modes["options"][0]["value"]
             # The hub does not store a label posted together with mode[mode]; the update posts the label again
             # on its own, so both land.
@@ -7237,6 +7811,18 @@ def updated() {
             app = read.get("app") or {}
             assert app.get("label") == together and [m.get("value") for m in app.get("restrictedModes") or []] == [mode_id], \
                 f"the rename or the mode restriction did not hold: {app}"
+            # A restore in place puts the name and the mode restriction back too. Pre-edit backups are off here, so the
+            # backup is the one stateOnly always takes.
+            saved = self.client.call_tool("hub_delete_native_app", {"appId": defaults, "stateOnly": True, "confirm": True})
+            assert saved.get("success") is True, saved
+            other = self._native_app("update", {"fields": {"label": "Deadman Test Target Form Defaults Changed", "mode[mode]": [modes["options"][1]["value"]]}}, defaults)
+            assert other.get("success") is True, other
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": saved["backup"]["backupKey"], "confirm": True})
+            assert restored.get("success") is True and "name and mode restriction" in restored.get("note", ""), restored
+            form = self._native_app_form(defaults, {"kind": "open"})
+            assert self._native_app_field(form, "label").get("value") == together \
+                and self._native_app_field(form, "mode[mode]").get("value") == [mode_id], f"the restore left {form['fields']}"
 
             # The same on a page that declares its own name and mode fields.
             saved = self._native_app("update", {"fields": {"label": "Own Name One", "mode[mode]": [mode_id]}}, own_name)
@@ -7269,6 +7855,63 @@ def updated() {
             for row in made:
                 self._delete_throwaway_app(row, defer=True)
 
+    FORM_DEVICES_APP: ClassVar[str] = """definition(name: "Deadman Test Target Form Devices", namespace: "mcptest",
+    author: "ci", description: "Throwaway app code with a multiple device picker", category: "Utility",
+    iconUrl: "", iconX2Url: "")
+
+preferences {
+    page(name: "mainPage", title: "Devices", install: true, uninstall: true) {
+        section {
+            input "lamps", "capability.switch", title: "Lamps", multiple: true, required: false
+        }
+    }
+}
+
+def installed() {}
+def updated() {}
+"""
+
+    @test("native_apps")
+    def test_set_native_app_form_removes_missing_devices(self) -> None:
+        # An app keeps a deleted device in its picker until the user unticks it there. The form lists it in
+        # missingDevices, saving the live devices leaves it, and removeMissingDevices clears it alone.
+        made: dict = {}
+        try:
+            app_id = self._create_throwaway_app(self.FORM_DEVICES_APP, made)
+            kept, kept_dni, _ = self._rm_disposable_switch("form_kept")
+            gone, gone_dni, gone_label = self._rm_disposable_switch("form_gone")
+            saved = self._native_app("update", {"fields": {"lamps": [kept, gone]}}, app_id)
+            assert saved.get("success") is True, f"selecting both devices failed: {saved}"
+            form = self._native_app_form(app_id, {"kind": "open"})
+            field = self._native_app_field(form, "lamps")
+            assert "missingDevices" not in field, f"no device is deleted yet: {field}"
+
+            self._rm_delete_device(gone_dni)
+            form = self._native_app_form(app_id, {"kind": "open"})
+            field = self._native_app_field(form, "lamps")
+            assert [str(v) for v in field.get("value") or []] == [str(kept)], f"the live device should stay selected: {field}"
+            rows = field.get("missingDevices") or []
+            assert [str(r.get("id")) for r in rows] == [str(gone)] and gone_label in str(rows[0].get("label")), \
+                f"the deleted device should be listed: {field}"
+
+            step = self._native_app_step(form, None, self._native_app_done(form))
+            try:
+                refused = self._native_app("form", {"steps": [{**step, "removeMissingDevices": {"lamps": [kept]}}]}, app_id)
+            except McpToolError as exc:
+                refused = _tool_error_payload(exc)
+            assert "does not list" in str(refused), f"a live device must be refused: {refused}"
+
+            form = self._native_app_form(app_id, {"kind": "open"})
+            step = self._native_app_step(form, None, self._native_app_done(form))
+            removed = self._native_app("form", {"steps": [{**step, "removeMissingDevices": {"lamps": [gone]}}]}, app_id)
+            assert removed.get("success") is True, f"removing the deleted device failed: {removed}"
+            field = self._native_app_field(self._native_app_form(app_id, {"kind": "open"}), "lamps")
+            assert "missingDevices" not in field and [str(v) for v in field.get("value") or []] == [str(kept)], \
+                f"only the live device should remain: {field}"
+            self._rm_delete_device(kept_dni)
+        finally:
+            self._delete_throwaway_app(made, defer=True)
+
     FORM_TYPES_APP: ClassVar[str] = """definition(name: "Deadman Test Target Form Types", namespace: "mcptest",
     author: "ci", description: "Throwaway app code with one input of each special type", category: "Utility",
     iconUrl: "", iconX2Url: "")
@@ -7282,11 +7925,22 @@ preferences {
             input "importText", "file-text", title: "Import"
             input "exportText", "download-text", title: "Export", filename: "export.json", filecontent: '{"export":1}'
             input "notes", "textarea", title: "Notes", pattern: "[0-9]+"
+            input "level", "number", title: "Level", range: "0..100"
             href "both", title: "Docs", page: "otherPage", url: "https://example.com/docs"
         }
     }
     page(name: "otherPage", title: "Other")
+    page(name: "buttonPage", title: "Buttons")
 }
+
+def buttonPage() { dynamicPage(name: "buttonPage", title: "Buttons") { section {
+    paragraph buttonLink("plain", "Plain button", "", "row1", "", "15px")
+    paragraph buttonLinkWithConfirm("wipe", "Wipe", "Erase everything?")
+    paragraph buttonLinkWithConfirm("blank", "Blank", "")
+    paragraph "<div class='form-group'><input type='hidden' name='.type' value='button'></div><div><div class='submitOnChange' aria-label='Own script' onclick=\\"event.preventDefault();\\">own</div></div><input type='hidden' name='settings[]' value=''>"
+    paragraph "pressed: ${state.pressed} row1: ${state.row1}"
+} } }
+def appButtonHandler(btn) { state.pressed = btn }
 
 def otherPage() { dynamicPage(name: "otherPage", title: "Other") { section { paragraph "other" } } }
 def installed() {}
@@ -7314,22 +7968,47 @@ def updated() {}
             form = self._native_app_form(instance, {"kind": "open"})
             values = {f["name"]: f.get("value") for f in form.get("fields", [])}
             assert values["onDate"] == "2026-11-10" and values["pick"] == "y" and values["importText"] == "<b>kept</b>" and values["notes"] == "abc", values
-            # A field submit saves an invalid email as the browser does; navigating is refused until it is fixed.
+            # A field submit saves a number out of range as the browser does; navigating is refused until it is fixed.
             # The textarea's pattern is not checked: the page renders none on a textarea.
-            form = self._native_app_form(instance, self._native_app_step(form, {"mail": "not-an-email"}))
+            form = self._native_app_form(instance, self._native_app_step(form, {"level": 150}))
+            assert "pageChecksNote" not in form, f"the hub's page rules should be readable: {form['pageChecksNote']}"
             done = self._rm_control(form, name="_action_update")
             try:
                 blocked = self._native_app("form", {"steps": [self._native_app_step(form, None, done)]}, instance)
             except McpToolError as exc:
                 blocked = _tool_error_payload(exc)
-            assert blocked.get("success") is False and "mail: 'not-an-email' is not a valid email address" in str(blocked.get("error")) \
-                and "notes" not in str(blocked.get("error")), f"Done should be refused for the stored email only: {blocked}"
-            fixed = self._native_app("update", {"fields": {"mail": "b@example.com"}}, instance)
-            assert fixed.get("success") is True, f"Done with a valid email should go through: {fixed}"
+            assert blocked.get("success") is False and "level: 150 is above the maximum 100" in str(blocked.get("error")) \
+                and "notes" not in str(blocked.get("error")), f"Done should be refused for the stored number only: {blocked}"
+            fixed = self._native_app("update", {"fields": {"level": 50, "mail": "b@example.com"}}, instance)
+            assert fixed.get("success") is True, f"Done with a valid number should go through: {fixed}"
+            # Buttons an app draws in its text: a plain one is pressed; one the hub asks the user about is
+            # refused until the step repeats the hub's question.
+            form = self._native_app_form(instance, {"kind": "open", "page": "buttonPage"})
+            assert form["buttons"].get("Plain button") == ["plain||row1"], form
+            # A button with no name that runs the app's own script is named as unsupported, not a failed read (#693).
+            assert any(u.get("label") == "Own script" for u in form["unsupported"]), form["unsupported"]
+            kept = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {
+                "appId": instance, "pageName": "buttonPage", "includeHtml": True}})
+            assert any("event.preventDefault()" in str(p) for s in kept["page"]["sections"] for p in s["paragraphs"]), kept["page"]
+            # A button with a state attribute is stored by the hub under that name, without the app's handler.
+            form = self._native_app_form(instance, self._native_app_step(form, None, self._rm_control(form, name="plain")))
+            assert "row1: plain" in str(form["messages"]), form
+            wipe = self._rm_control(form, name="wipe")
+            assert wipe["confirmation"] == "Erase everything?" and "MUST show the user" in form["confirmationNote"], form
+            assert self._rm_control(form, name="blank")["confirmation"] == "Are you sure?", form
+            try:
+                silent = self._native_app("form", {"steps": [self._native_app_step(form, None, wipe)]}, instance)
+            except McpToolError as exc:
+                silent = _tool_error_payload(exc)
+            assert silent.get("success") is False and "Erase everything?" in str(silent.get("error")), silent
+            form = self._native_app_form(instance, {"kind": "open", "page": "buttonPage"})
+            assert "pressed: null" in str(form["messages"]), f"a refused confirmation pressed the button: {form}"
+            form = self._native_app_form(instance, {**self._native_app_step(form, None, wipe), "confirmation": wipe["confirmation"]})
+            assert "pressed: wipe" in str(form["messages"]), form
             read = self.client.call_tool("hub_read_apps_code", {"tool": "hub_get_app_config", "args": {"appId": instance}})
             inputs = {i["name"]: i for sect in (read.get("page") or {}).get("sections", []) for i in sect.get("inputs", [])}
             assert inputs["exportText"].get("filename") == "export.json" and inputs["mail"].get("value") == "b@example.com", inputs
-            assert (read.get("page") or {}).get("hrefs") == [{"url": "https://example.com/docs", "title": "Docs"}], read.get("page")
+            assert (read.get("page") or {}).get("hrefs") == [{"url": "https://example.com/docs", "title": "Docs", "description": "Click to show"}], read.get("page")
         finally:
             self._delete_throwaway_app(made, defer=True)
 
@@ -7338,9 +8017,9 @@ def updated() {}
         # A Button Rule is a grandchild of a Button Controller and
         # only renders when created through the controller's add-button flow. Create
         # a controller bound to the permanent button, then create a button rule with
-        # appType=button_rule, author an action via hub_set_rule, and clean up.
+        # its number and event, author an action via hub_set_rule, and clean up.
         # The "Button Controllers" built-in parent app is auto-installed by
-        # _discoverParentAppId (via the Add Built-In App / sysApp endpoint) when absent,
+        # _discoverParentAppId (via the Add Built-In App request) when absent,
         # so this runs on a clean hub (e.g. the CI test hub) that doesn't have it yet.
         controller_id = None
         known_controllers: set = set()
@@ -7361,7 +8040,7 @@ def updated() {}
             # dropped response is matched by the controller it added.
             known_controllers = {str(r.get("id")) for r in self._installed_app_rows() if r.get("type") == "Button Controller-5.1"}
             ctrl = self._write_once("hub_manage_native_rules_and_apps", "hub_set_native_app",
-                {"operation": "create", "args": {"appType": "button_controller", "fields": {"buttonDev": [device_id]}}, "confirm": True},
+                {"operation": "create", "args": {"appType": "Button Controllers", "fields": {"buttonDev": [device_id]}}, "confirm": True},
                 "button controller create")
             controller_id = ctrl.get("appId")
             assert controller_id, f"button controller create did not return an appId: {ctrl}"
@@ -7399,25 +8078,19 @@ def updated() {}
 
             # Create the button rule (button 1 pushed) through the controller.
             br = self._write_once("hub_manage_native_rules_and_apps", "hub_set_native_app",
-                {"operation": "create", "args": {"appType": "button_rule", "controllerId": int(controller_id),
-                 "buttonNumber": 1, "event": "pushed"}, "confirm": True},
+                {"operation": "create", "args": {"controllerId": int(controller_id), "buttonNumber": 1, "event": "pushed"}, "confirm": True},
                 "button_rule create")
             rule_id = br.get("appId")
             assert br.get("success") and rule_id and br.get("controllerId") == int(controller_id), f"button_rule create failed: {br}"
 
-            # A button number the controller's Add Button picker does not offer (the permanent button has
-            # fewer than 99) is refused after the page's Cancel, with the recovery point it took first.
-            refused = self._native_app("create", {"appType": "button_rule", "controllerId": int(controller_id),
-                                                  "buttonNumber": 99, "event": "pushed"}, refused=True)
-            assert not refused.get("partial") and "backup" in refused, \
-                f"a button number the picker does not offer should be refused with its backup: {refused}"
-            # With "Back up on every rule write" off, a baseline of the last hour is reused under its own reason.
-            assert refused["backup"].get("appId") == int(controller_id) and f"app {controller_id} " in refused["backup"]["rollbackScope"] and \
-                (refused["backup"].get("baselineReused") or refused["backup"]["reason"] == "pre-native-create"), refused["backup"]
-            assert "not 99" in str(refused.get("error")) and "left unchanged" in str(refused.get("error")), refused
-            assert _snake_case_keys(refused) == [], f"refused-create result keys must be camelCase: {refused}"
+            # A button number the controller does not have (the permanent button has fewer than 99), and a button
+            # and event that already hold a rule, are refused before anything is written.
+            for number, needle in ((99, "not 99 pushed"), (1, f"already has rule {rule_id}")):
+                self._expect_tool_refusal("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+                    "operation": "create", "confirm": True, "args": {"controllerId": int(controller_id),
+                                                                     "buttonNumber": number, "event": "pushed"}}}, needle)
             ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
-            assert any(c.get("title") == "Add Button" for c in ctrl_form.get("controls") or []) and \
+            assert any(c.get("title") == "Add Button" for c in form_controls(ctrl_form)) and \
                 not any(f.get("name") == "newBut" for f in ctrl_form.get("fields") or []), \
                 f"the controller should render its Add Button and no picker after the refusal: {ctrl_form}"
 
@@ -7434,6 +8107,8 @@ def updated() {}
                     native_change("terminator", subtype="endIf")]}, "confirm": True},
                 "button rule condition")
             assert guarded.get("success") is True and guarded["results"][0]["result"]["id"] == "1", guarded
+            if ephemeral_lane():  # while the rule has an IF
+                self._check_button_controller_copies(controller_id, rule_id, device_id)
             # The rule is RM-wire-format: the action authored via hub_set_rule and the document's native health
             # below show it renders (not the broken orphan a bare createchild produces).
             acted = self._write_once("hub_manage_rule_machine", "hub_set_rule",
@@ -7459,14 +8134,22 @@ def updated() {}
             listed_rules = self.client.call_tool("hub_list_rules", {})
             assert str(rule_id) not in {str(r.get("id")) for r in listed_rules.get("rules") or []}, listed_rules
             if ephemeral_lane():
-                self._check_button_controller_copies(controller_id, rule_id)
                 rule_id = self._check_button_rule_comes_back(controller_id, rule_id)
+            # A press that makes a child app names it: the controller's own Create Button Rule button.
+            ctrl_form = self._native_app_form(controller_id, {"kind": "open"})
+            assert str(rule_id) in [str(c["appId"]) for c in ctrl_form["childApps"]], ctrl_form
+            create = next(c for c in form_controls(ctrl_form) if str(c["controlId"]).endswith("||setBut"))
+            pressed = self._native_app_form(controller_id, self._native_app_step(ctrl_form, None, create))
+            assert pressed.get("createdAppId"), f"the press made no child, or did not name it: {pressed}"
+            self.created_native_app_ids.append(str(pressed["createdAppId"]))
+            assert pressed["createdAppId"] in [c["appId"] for c in pressed["childApps"]], pressed
+            self._delete_native(pressed["createdAppId"], inline=True)
             # The hub deletes an app's children with it, so a plain delete is refused by naming them, and a
             # forced one says what went with it.
             refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(controller_id), "confirm": True})
             assert f"has 1 child app(s): {rule_id} '" in str(refused.get("error")) and "force=true" in refused["note"], refused
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": int(controller_id), "force": True, "confirm": True})
-            assert deleted.get("success") is True and f"child app(s): {rule_id} '" in deleted["note"], deleted
+            assert deleted.get("success") is True and f"held by this backup: {rule_id} '" in deleted["note"], deleted
             self._untrack_native_app(controller_id)
             controller_id = None
         except (McpError, McpToolError, requests.HTTPError) as exc:
@@ -7514,7 +8197,7 @@ def updated() {}
         # A hub without the Rule Machine parent gets it the way the UI does: by creating a first rule.
         label = f"{PREFIX}RM_ParentBootstrap_{_run_artifact_suffix()}"
         created = self.client.call_tool("hub_set_native_app", {
-            "operation": "create", "args": {"appType": "rule_machine", "name": label}, "confirm": True})
+            "operation": "create", "args": {"appType": "Rule Machine", "name": label}, "confirm": True})
         assert created.get("success") is True and created.get("appId"), created
         self.created_native_app_ids.append(str(created["appId"]))
         self._delete_native(created["appId"])
@@ -7538,6 +8221,10 @@ def updated() {}
     def _rm_ids(self, result: dict) -> list[str]:
         """Native row ids of a write's changes, in request order."""
         return [str((row.get("result") or {}).get("id")) for row in result.get("results", [])]
+
+    def _rm_ids_in_order(self, app_id: Any) -> list[str]:
+        """The rule's action ids as the rule runs them."""
+        return [str(row["id"]) for row in self._native_rule_document(app_id)["actions"]]
 
     def _rm_settings(self, app_id: Any, doc: dict | None = None) -> dict[str, dict]:
         """The rule's typed settings by name, from doc when the caller already read the whole rule."""
@@ -7584,44 +8271,137 @@ def updated() {}
             f"a success:false result arrived without isError: {result}"
         return result
 
-    def _check_button_controller_copies(self, controller_id: Any, rule_id: Any) -> None:
-        """The App Cloner offers no clone of a Button Rule. A controller imported through a Rule Machine rule lands
-        under Button Controllers all the same: the result names it, and staging disables it and its rule."""
-        before = {str(row.get("id")) for row in self._installed_app_rows()}
-        hub_text = "cannot be Exported or Cloned. Use parent app to Export or Clone Button Rules"
-        self._expect_tool_refusal("hub_clone_native_app", {"appId": rule_id, "confirm": True}, hub_text)
-        self._expect_tool_refusal("hub_export_native_app", {"appId": rule_id}, hub_text)
-        parent = next(row["id"] for row in self._installed_app_rows() if row.get("type") == "Button Controllers")
-        self._expect_tool_refusal("hub_export_native_app", {"appId": parent}, "Pass one of its child apps")
-        assert {str(row.get("id")) for row in self._installed_app_rows()} <= before, "a refused clone or export made an app"
-        exported = self.client.call_tool("hub_export_native_app", {"appId": controller_id})
-        hint, _ = self._rm_rule("ImportHint", [native_log("import hint")])
+    def _check_button_controller_copies(self, controller_id: Any, rule_id: Any, button_id: Any) -> None:
+        """A Button Rule is refused on its own, and copied with its controller. A clone staged disabled, its state clear
+        and its restore name the rule under it; an unfinished expression keeps an imported rule from being cleared."""
+        for tool, args in (("hub_clone_native_app", {"confirm": True}), ("hub_export_native_app", {})):
+            refused = self._expect_tool_refusal(tool, {"appId": rule_id, **args}, "belongs to a 'Button Controller-5.1' app")
+            assert f"app {controller_id} instead" in refused, refused
+        # The hub holds the built-in parent app only once.
+        top = next(r["parentId"] for r in self._installed_app_rows() if str(r.get("id")) == str(controller_id))
+        self._expect_tool_refusal("hub_clone_native_app", {"appId": top, "confirm": True}, "The hub holds only one")
+        exported = json.loads(self.client.call_tool("hub_export_native_app", {"appId": int(controller_id)})["jsonContent"])
+        alone = {"deviceReplacements": exported["deviceReplacements"], **{
+            part: {str(rule_id): exported[part][str(rule_id)]} for part in ("appReplacements", "appData")}}
+        self._expect_tool_refusal("hub_import_native_app", {"jsonContent": json.dumps(alone), "confirm": True},
+                                  "belongs to a 'Button Controller-5.1' app: export that app")
+        # The same controller with its rule in it twice.
+        twins = json.loads(json.dumps(exported))
+        for part in ("appReplacements", "appData"):
+            twins[part]["999999990"] = twins[part][str(rule_id)]
+        # A Button Rule's backup does not hold the hub's export, so one with an unfinished expression is not cleared. The import
+        # makes one: its IF ends in AND.
+        rule_state = exported["appData"][str(rule_id)]["state"]
+        guard = next(row["rule"] for row in rule_state["actions"].values() if row.get("rule") is not None)
+        rule_state["eval"][str(guard)].append("AND")
+        # A device id that has another name here may be another device, so the import names it.
+        button_id = str(button_id)
+        exported["deviceReplacements"][button_id]["deviceLabel"] = "E2E other hub's button"
         made: list[str] = []
+
+        def track(app: Any) -> None:
+            if app:
+                made.append(str(app))
+                self.created_native_app_ids.append(str(app))
+
+        def rules_of(app: Any) -> list[str]:
+            return [str(r.get("id")) for r in self._installed_app_rows() if str(r.get("parentId")) == str(app)]
+
         try:
-            result = self.client.call_tool_failure("hub_import_native_app", {
-                "parentHintAppId": hint, "jsonContent": exported["jsonContent"], "stageDisabled": True, "confirm": True})
-            made = [str(app) for app in result.get("importedAppIds") or []]
-            self.created_native_app_ids += made
-            assert len(made) == 2 and not result.get("newAppId") and result.get("partial") is True, result
-            assert sorted(map(str, result.get("stagedDisabled") or [])) == sorted(made), result
-            rows = {str(row.get("id")): row for row in self._installed_app_rows()}
-            assert all(rows[app].get("disabled") is True for app in made), [rows.get(app) for app in made]
+            imported = self._write_once("hub_manage_native_rules_and_apps", "hub_import_native_app",
+                {"jsonContent": json.dumps(exported), "newName": f"{PREFIX}Unfinished_{_run_artifact_suffix()}", "confirm": True}, "unfinished controller import")
+            track(imported.get("newAppId"))
+            assert imported.get("success") is True and made, imported
+            assert [(d["id"], d["inFile"]) for d in imported.get("devicesDiffer") or []] == [(button_id, "E2E other hub's button")], imported
+            unfinished = rules_of(made[-1])[0]
+            refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": unfinished, "stateOnly": True, "confirm": True})
+            assert "is unfinished" in str(refused.get("error")) and refused["note"].startswith("Nothing was cleared"), refused
+            assert [str(i) for i in imported.get("childAppIds") or []] == rules_of(made[-1]), imported
+            assert self._native_rule_document(unfinished)["actions"], "a refused clear must keep the rule's actions"
+            restored = self.client.call_tool_failure("hub_restore_backup", {
+                "scope": "source", "confirm": True, "backupKey": refused["backup"]["backupKey"]})
+            assert "nothing was restored" in str(restored.get("error")), restored
+            # Two rules with the same settings cannot be told apart, so the copy of the disabled one stays enabled.
+            paired = self._write_once("hub_manage_native_rules_and_apps", "hub_import_native_app",
+                {"jsonContent": json.dumps(twins), "newName": f"{PREFIX}Twins_{_run_artifact_suffix()}", "confirm": True}, "import of equal rules")
+            track(paired.get("newAppId"))
+            pair = rules_of(made[-1])
+            assert paired.get("success") is True and not paired.get("partial") and len(pair) == 2, (paired, pair)
+            disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(pair[0]), "disabled": True})
+            assert disabled.get("success") is True, disabled
+            unsure = self.client.call_tool_failure("hub_clone_native_app", {"appId": int(made[-1]), "confirm": True})
+            track(unsure.get("newAppId"))
+            assert unsure.get("newAppId") and unsure.get("partial") is True and len(unsure.get("childAppIds") or []) == 2, unsure
+            assert "The copy of a disabled child app is enabled" in unsure["error"] and "could not be told apart" in unsure["note"], unsure
+            # The controller itself copies with its Button Rule, and staging disables both.
+            copied = self._write_once("hub_manage_native_rules_and_apps", "hub_clone_native_app",
+                {"appId": int(controller_id), "stageDisabled": True, "confirm": True}, "button controller clone")
+            copy_id = copied.get("newAppId")
+            track(copy_id)
+            assert copied.get("success") is True and copy_id, copied
+            copied_rules = rules_of(copy_id)
+            assert copied_rules and {str(copy_id), *copied_rules} <= set(map(str, copied.get("stagedDisabled", []))), copied
+            # A controller's restore in place replays settings only, so clearing its state must not promise the state back.
+            cleared = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "stateOnly": True, "confirm": True})
+            assert cleared.get("success") is True and "settings only" in cleared.get("note", ""), cleared
+            # Asked for a new id, it replaces the controller by the copy its backup holds, rule included.
+            replaced = self.client.call_tool_result("hub_restore_backup", {
+                "scope": "source", "backupKey": cleared["backup"]["backupKey"], "preserveRuleId": False, "confirm": True})
+            assert replaced.get("success") is True and replaced.get("restoredVia") == "nativeImport", replaced
+            track(replaced["ruleId"])
+            assert str(copy_id) not in {str(r.get("id")) for r in self._installed_app_rows()}, replaced
+            made.remove(str(copy_id))
+            self._untrack_native_app(copy_id)
+            copy_id, copied_rules = replaced["ruleId"], rules_of(replaced["ruleId"])
+            assert len(copied_rules) == 1, (replaced, copied_rules)
+            # The hub deletes the rule with its controller. The controller's backup holds both, so the restore brings
+            # both back, with the rule still disabled and its action that names it naming the new one.
+            stop_itself = self._rm_action("rulesActs", "getStopActions", [("stopAct", "enum", [copied_rules[0]])])
+            for app, disabled_parent in ((copied_rules[0], True), (copy_id, False)):
+                enabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(app), "disabled": False})
+                assert enabled.get("success") is True, enabled
+                if disabled_parent:  # the hub returns no page for a rule whose controller is disabled
+                    self._expect_tool_refusal("hub_set_rule", {"operation": "update", "ruleId": int(copied_rules[0]), "confirm": True,
+                                                               "args": {"changes": [stop_itself]}}, f"while app {copy_id}, which holds it, is disabled")
+            self._rm_update(copied_rules[0], [stop_itself])
+            disabled = self.client.call_tool("hub_set_app_disabled", {"appId": int(copied_rules[0]), "disabled": True})
+            assert disabled.get("success") is True, disabled
+            # A clone keeps that rule disabled too, and its action names the new rule.
+            cloned = self._write_once("hub_manage_native_rules_and_apps", "hub_clone_native_app",
+                {"appId": int(copy_id), "confirm": True}, "clone with a disabled rule")
+            track(cloned.get("newAppId"))
+            assert cloned.get("success") is True and not cloned.get("partial"), cloned
+            twin = rules_of(cloned["newAppId"])
+            assert len(twin) == 1 and [str(i) for i in cloned.get("childAppIds") or []] == twin, (cloned, twin)
+            assert next(r for r in self._installed_app_rows() if str(r.get("id")) == twin[0]).get("disabled") is True, cloned
+            assert [v for k, v in self._rm_values(twin[0]).items() if k.startswith("stopAct.")] == [[twin[0]]], cloned
+            deleted = self.client.call_tool("hub_delete_native_app", {"appId": copy_id, "force": True, "confirm": True})
+            assert deleted.get("success") is True and f"held by this backup: {copied_rules[0]} '" in deleted["note"], deleted
+            made.remove(str(copy_id))
+            self._untrack_native_app(copy_id)
+            restored = self.client.call_tool_result("hub_restore_backup", {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+            track(restored.get("importedAppId") or restored.get("ruleId"))
+            assert restored.get("success") is True and restored.get("restoredVia") == "nativeImport", restored
+            back = rules_of(restored["ruleId"])
+            assert len(back) == len(copied_rules) and f"Child app(s) {back[0]} were disabled" in restored["note"], (restored, back)
+            assert [v for k, v in self._rm_values(back[0]).items() if k.startswith("stopAct.")] == [[back[0]]], restored
         finally:
-            # The controller takes its rule with it.
-            for row in self._installed_app_rows():
-                if str(row.get("id")) in made and str(row.get("parentId")) not in made:
-                    self._delete_native(row["id"], inline=True)
             for app in made:
-                self._untrack_native_app(app)
-            self._delete_native(hint)
+                with self._teardown_step(f"deleting controller {app}"):
+                    self._delete_native(app, inline=True)
 
     def _check_button_rule_comes_back(self, controller_id: Any, rule_id: Any) -> str:
-        """A Button Rule goes back to its pre-edit backup in place, even when a new id is asked for, since the App
-        Cloner cannot copy one. A deleted one is restored under its own controller with its button, event and
-        actions, from the backup its delete took and from the pre-edit one. Returns its new id."""
+        """A Button Rule goes back to its pre-edit backup, and to the one a state clear takes, in place, even when a new
+        id is asked for, since the hub copies none on its own. A deleted one is made again by its own controller with its
+        button, event and actions, from the backup its delete took and from the pre-edit one. Returns its new id."""
         def parts(app_id: Any) -> list:
             document = self._native_rule_document(app_id)
             return [document[part] for part in ("actions", "triggers", "conditions", "expressions")]
+
+        def disable(app_id: Any, value: bool) -> None:
+            result = self.client.call_tool("hub_set_app_disabled", {"appId": int(app_id), "disabled": value})
+            assert result.get("success") is True, result
 
         before = parts(rule_id)
         self._mcp_settings({"backupEveryRuleWrite": True})
@@ -7631,14 +8411,38 @@ def updated() {}
             self._mcp_settings({"backupEveryRuleWrite": False})
         kept = self._rm_restore(pre_edit, preserveRuleId=False)
         assert kept.get("success") is True and str(kept.get("ruleId")) == str(rule_id) and parts(rule_id) == before, kept
+        # A disabled rule is enabled before its cleared state comes back, as the clear's note says.
+        disable(rule_id, True)
+        cleared = self.client.call_tool("hub_delete_native_app", {"appId": rule_id, "stateOnly": True, "confirm": True})
+        assert cleared.get("success") is True and not self._native_rule_document(rule_id)["actions"], cleared
+        assert "enable it with hub_set_app_disabled" in cleared.get("note", ""), cleared
+        refused = self._rm_restore(cleared["backup"]["backupKey"], refused=True)
+        assert "Enable the native rule" in str(refused.get("error")), refused
+        disable(rule_id, False)
+        kept = self._rm_restore(cleared["backup"]["backupKey"])
+        assert kept.get("success") is True and str(kept.get("ruleId")) == str(rule_id) and parts(rule_id) == before, kept
+
+        def comes_back(key: str, source: str) -> dict:
+            restored = self._rm_restore(key)
+            assert restored.get("success") is True and restored.get("recreated") is True, (source, restored)
+            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == str(restored["ruleId"]))
+            assert str(row.get("parentId")) == str(controller_id) == str(restored["controllerId"]), (source, row)
+            return restored
+
         for source in ("delete", "edit"):
             deleted = self.client.call_tool("hub_delete_native_app", {"appId": int(rule_id), "force": True, "confirm": True})
-            restored = self._rm_restore(deleted["backup"]["backupKey"] if source == "delete" else pre_edit)
-            assert restored.get("success") is True and restored.get("recreated") is True, (source, restored)
-            rule_id = str(restored["ruleId"])
-            assert parts(rule_id) == before, (source, restored)
-            row = next(r for r in self._installed_app_rows() if str(r.get("id")) == rule_id)
-            assert str(row.get("parentId")) == str(controller_id), (source, row)
+            rule_id = str(comes_back(deleted["backup"]["backupKey"] if source == "delete" else pre_edit, source)["ruleId"])
+            assert parts(rule_id) == before, source
+        # Its own action that names it follows to the new id. Deleted while disabled, the rule never tells its
+        # controller, which must still take the restored one.
+        self._rm_update(rule_id, [self._rm_action("rulesActs", "getStopActions", [("stopAct", "enum", [str(rule_id)])])])
+        disable(rule_id, True)
+        deleted = self.client.call_tool("hub_delete_native_app", {"appId": int(rule_id), "force": True, "confirm": True})
+        restored = comes_back(deleted["backup"]["backupKey"], "disabled")
+        assert len(restored.get("ownReferencesUpdated") or []) == 1, restored
+        rule_id = str(restored["ruleId"])
+        disable(rule_id, False)
+        assert [v for k, v in self._rm_values(rule_id).items() if k.startswith("stopAct.")] == [[rule_id]], restored
         return rule_id
 
     @staticmethod
@@ -7687,16 +8491,16 @@ def updated() {}
 
     @staticmethod
     def _rm_control(form: dict, name: str | None = None, title: str | None = None, **match: Any) -> dict:
-        rows = [row for row in form["controls"]
+        rows = [row for row in form_controls(form)
                 if (name is None or row.get("name") == name) and (title is None or title in str(row.get("title", "")))
                 and all(row.get(key) == value for key, value in match.items())]
-        assert len(rows) == 1, {"name": name, "title": title, "match": match, "controls": form["controls"]}
+        assert len(rows) == 1, {"name": name, "title": title, "match": match, "controls": form_controls(form)}
         return rows[0]
 
     def _rm_open_action(self, app_id: Any, action_id: Any) -> dict:
         """Open a saved action in the native editor and leave it open; returns the form."""
         form = self._rm_open(app_id, "selectActions")
-        edit = [row for row in form["controls"] if str(row.get("controlId")).split(".")[0] == str(action_id)
+        edit = [row for row in form_controls(form) if str(row.get("controlId")).split(".")[0] == str(action_id)
                 and row["controlId"].endswith("||doAct")]
         assert len(edit) == 1, form
         form = self._rm_submit(app_id, form, control=edit[0])
@@ -8163,9 +8967,13 @@ def updated() {}
 
     @test("native_apps")
     def test_clone_stage_disabled(self) -> None:
-        # Clone and import can stage the copy disabled; the source stays enabled. An unnamed clone of a paused
-        # rule keeps the source's name, with one (Paused) tag.
-        source, _ = self._rm_rule("StageSrc", [native_log("stage source")])
+        # Clone and import can stage the copy disabled; the source stays enabled. Text with quotes and backslashes
+        # survives the export and import. An unnamed clone of a paused rule keeps the source's name, with one (Paused) tag.
+        # An export too large for a response comes back as its saved file, which imports again.
+        # The note does not offer an export whose access token the response hides for import.
+        message = 'http://h.invalid/?access_token=E2EEXPTK say "hi"\tC:\\dir\\'
+        source, _ = self._rm_rule("Stage\\Src", [native_log(message)])
+        large_file = f"{PREFIX}large_export_{_run_artifact_suffix()}.json"
         copies = []
 
         def label(app: Any) -> str:
@@ -8185,40 +8993,137 @@ def updated() {}
             exported = self.client.call_tool("hub_export_native_app", {"appId": source})
             assert exported.get("success") is True and exported.get("jsonContent"), exported
             imported = self.client.call_tool("hub_import_native_app", {
-                "parentHintAppId": source, "jsonContent": exported["jsonContent"],
+                "jsonContent": exported["jsonContent"],
                 "newName": f"{PREFIX}StagedImport_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
             if imported.get("newAppId"):
                 copies.append(str(imported["newAppId"]))
                 self.created_native_app_ids.append(copies[-1])
             assert imported.get("success") is True and copies[-1] in map(str, imported.get("stagedDisabled", [])), imported
-            def states() -> dict:
-                rows = self.client.call_tool("hub_list_rules", {}).get("rules", [])
-                return {str(row.get("id")): row.get("disabled") for row in rows}
-            self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
-            assert states().get(str(source)) is False, "staging a copy disabled its source"
-            # An export the hub rejects makes nothing, and the result carries the hub's own reason.
-            before = states()
-            rejected = self.client.call_tool_failure("hub_import_native_app", {
-                "parentHintAppId": source, "jsonContent": exported["jsonContent"].replace("Rule-5.1", "Rule-9.9"), "confirm": True})
-            assert "Rule-9.9" in str(rejected.get("error")) and not rejected.get("importedAppIds") \
-                and not rejected.get("outcomeUnknown"), rejected
-            # The hub places an import under its app of the parent type the export names. This server is on
-            # Protected apps by default, so the export imported above is refused once it names the server.
+            assert self._rm_settings(copies[-1])["logmsg.1"]["value"] == message, "the imported rule's text changed"
+            assert "Stage\\Src" in imported["originalLabel"], imported
+            try:
+                self._mcp_settings({"redactAccessTokens": True})
+                masked = self.client.call_tool("hub_export_native_app", {"appId": source})
+            finally:
+                self._mcp_settings({"redactAccessTokens": False})
+            assert "E2EEXPTK" not in json.dumps(masked) and "cannot be imported" in masked.get("note", ""), masked
+            if ephemeral_lane():
+                # Every quote is escaped again at each layer of the response, so this stays a small request.
+                large = json.loads(exported["jsonContent"])
+                row = next(r for r in large["appData"][str(source)]["appSettings"] if r["name"] == "logmsg.1")
+                row["value"] = '"' * 15000
+                for args in ({"jsonContent": json.dumps(large)}, {"fromFile": large_file}):
+                    imported = self.client.call_tool("hub_import_native_app", {
+                        **args, "newName": f"{PREFIX}LargeImport_{_run_artifact_suffix()}", "stageDisabled": True, "confirm": True})
+                    if imported.get("newAppId"):
+                        copies.append(str(imported["newAppId"]))
+                        self.created_native_app_ids.append(copies[-1])
+                    assert imported.get("success") is True, imported
+                    if "jsonContent" in args:
+                        saved = self.client.call_tool("hub_export_native_app", {"appId": copies[-1], "saveAs": large_file})
+                        assert saved.get("success") is True and saved.get("savedAs") == large_file, saved
+                        assert "jsonContent" not in saved and "fromFile" in saved.get("note", ""), saved
+                        assert saved.get("contentLength", 0) > 2 * len(row["value"]), saved
+
+                def states() -> dict:
+                    rows = self.client.call_tool("hub_list_rules", {}).get("rules", [])
+                    return {str(row.get("id")): row.get("disabled") for row in rows}
+                self._rm_wait(lambda: all(states().get(c) is True for c in copies), what="staged copies disabled")
+                assert states().get(str(source)) is False, "staging a copy disabled its source"
+                # A Scene's label follows its name setting, so newName must reach the setting: opening the page redraws the label.
+                scene = self._native_app("create", {"appType": "Groups and Scenes", "childType": "Scene-1.2", "name": f"{PREFIX}SceneSrc",
+                                                    "fields": {"switches": [self.get_test_switch_id()]}}).get("appId")
+                assert scene, "the scene create returned no appId"
+                copies.append(str(scene))
+                self.created_native_app_ids.append(str(scene))
+                named = f"{PREFIX}SceneCopy_{_run_artifact_suffix()}"
+                clone = self.client.call_tool_result("hub_clone_native_app", {"appId": scene, "newName": named, "confirm": True})
+                if clone.get("newAppId"):
+                    copies.append(str(clone["newAppId"]))
+                    self.created_native_app_ids.append(copies[-1])
+                assert "(Not Captured)" in label(scene), f"the scene shows no status after its name: {label(scene)}"
+                assert clone.get("success") is True and f"renamed to '{named}'" in clone["note"], clone
+                label(copies[-1])
+                assert label(copies[-1]).startswith(named), f"the scene's copy went back to its old name: {label(copies[-1])}"
+                # The scene's own device goes with it, so a plain delete is refused; the restored scene makes a new one, and says so.
+                refused = self.client.call_tool_failure("hub_delete_native_app", {"appId": scene, "confirm": True})
+                assert "has 1 child device(s): " in str(refused.get("error")), refused
+                deleted = self.client.call_tool("hub_delete_native_app", {"appId": scene, "force": True, "confirm": True})
+                assert deleted.get("success") is True and "1 child device(s): " in deleted["note"], deleted
+                copies.remove(str(scene))
+                self._untrack_native_app(scene)
+                restored = self.client.call_tool_result("hub_restore_backup", {
+                    "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True})
+                if restored.get("importedAppId") or restored.get("ruleId"):
+                    copies.append(str(restored.get("importedAppId") or restored["ruleId"]))
+                    self.created_native_app_ids.append(copies[-1])
+                assert restored.get("success") is True and "A device made again has a new id" in restored["note"], restored
+                # A rule from hub_set_native_app has no actions page state yet; its first hub_set_rule edit still lands.
+                bare = self._native_app("create", {"appType": "Rule Machine", "name": f"{PREFIX}BareRule"}).get("appId")
+                assert bare, "the rule create returned no appId"
+                copies.append(str(bare))
+                self.created_native_app_ids.append(str(bare))
+                assert self._rm_update(bare, [native_log("first edit")]).get("success") is True
+                assert len(self._native_rule_document(bare)["actions"]) == 1
+            # Each refusal names its cause and creates nothing.
+            before = {str(row.get("id")) for row in self._installed_app_rows(includeHidden=True)}
+            missing = max(int(row) for row in before) + 100000
+            # The hub places an import under its app of the parent type the export names, so one that names this
+            # server is refused while the server is on Protected apps.
+            protected = []
             if self._server_is_protected():
                 document = json.loads(exported["jsonContent"])
                 document["appReplacements"][str(source)].update(parentAppTypeName="MCP Rule Server", parentAppTypeNamespace="mcp")
-                self._expect_tool_refusal("hub_import_native_app", {
-                    "parentHintAppId": source, "jsonContent": json.dumps(document), "confirm": True}, f"App {self.client.app_id} is protected")
+                protected = [("hub_import_native_app", {"jsonContent": json.dumps(document), "confirm": True},
+                              f"App {self.client.app_id} is protected")]
             else:
                 print("    protected import not checked: the server is not on Protected apps, which is the user's choice")
-            assert states() == before, "a rejected or refused import changed the rules"
-            if ephemeral_lane():
-                # The hub answers an upload under such a name as done and keeps no file.
-                self._expect_tool_refusal("hub_export_native_app", {"appId": source, "saveAs": f"{PREFIX}stage export.json"},
-                                          "Invalid file name")
+            for tool, args, expected in (
+                    *protected,
+                    ("hub_clone_native_app", {"sourceAppId": source, "confirm": True}, "sourceAppId"),
+                    ("hub_clone_native_app", {"appId": missing, "confirm": True}, f"App {missing} not found: "),
+                    ("hub_clone_native_app", {"appId": source, "stageDisabled": "true", "confirm": True},
+                     "stageDisabled must be true or false"),
+                    ("hub_clone_native_app", {"appId": source, "newName": f"{PREFIX}<b>Markup</b>", "confirm": True},
+                     "cannot hold HTML markup"),
+                    ("hub_export_native_app", {"appId": missing}, f"App {missing} not found: "),
+                    ("hub_export_native_app", {"sourceAppId": source}, "sourceAppId"),
+                    ("hub_export_native_app", {"appId": source, "saveAs": "sub/e2e.json"}, "subfolder"),
+                    ("hub_import_native_app", {"parentHintAppId": source, "jsonContent": exported["jsonContent"],
+                                               "confirm": True}, "parentHintAppId"),
+                    ("hub_import_native_app", {"jsonContent": exported["jsonContent"], "stageDisabled": "true", "confirm": True},
+                     "stageDisabled must be true or false"),
+                    ("hub_import_native_app", {"jsonContent": exported["jsonContent"], "fromFile": large_file, "confirm": True},
+                     "not both"),
+                    ("hub_import_native_app", {"fromFile": "bat-e2e-no-such-file.json", "confirm": True},
+                     "File Manager has no file of that name"),
+                    ("hub_import_native_app", {"jsonContent": "not json", "confirm": True}, "not valid JSON"),
+                    ("hub_import_native_app", {"jsonContent": '{"a": 1}', "confirm": True}, "appReplacements"),
+                    ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {"appLabel": '
+                                               '"***redacted (access token)***"}}}', "confirm": True}, "redaction marker"),
+                    ("hub_import_native_app", {"jsonContent": '{"appReplacements": {"5": {}, "6": {}}}', "confirm": True},
+                     "holds 2 separate apps (5, 6)"),
+                    ("hub_import_native_app", {"jsonContent": json.dumps({**json.loads(exported["jsonContent"]), "deviceReplacements": {
+                        "99999999": {"deviceLabel": "Gone"}}}), "confirm": True}, "does not have: 99999999 (Gone)"),
+                    # An export the hub rejects makes nothing, and the result gives the reason the hub logged.
+                    ("hub_import_native_app", {"jsonContent": exported["jsonContent"].replace("Rule-5.1", "Rule-9.9"), "confirm": True},
+                     "App type not found for namespace: hubitat and name: Rule-9.9"),
+                    # The hub answers an upload under such a name as done and keeps no file.
+                    ("hub_export_native_app", {"appId": source, "saveAs": f"{PREFIX}stage export.json"}, "Invalid file name")):
+                try:
+                    refused = self.client.call_tool(tool, args)
+                except McpToolError as exc:
+                    assert expected in str(exc), f"{tool} {args}: {exc}"
+                else:
+                    raise AssertionError(f"{tool} {args} was not refused: {refused}")
+            assert {str(row.get("id")) for row in self._installed_app_rows(includeHidden=True)} == before, "a refused call left an app behind"
         finally:
             for app in [source, *copies]:
-                self._delete_native(app)
+                with self._teardown_step(f"deleting app {app}"):
+                    self._delete_native(app)
+            if ephemeral_lane():
+                with self._teardown_step(f"deleting {large_file}"):
+                    self.client.call_tool("hub_delete_file", {"fileName": large_file, "confirm": True})
 
     @test("native_apps")
     def test_call_rule_multi_id_aggregates_per_rule(self) -> None:
@@ -8324,6 +9229,17 @@ def updated() {}
             assert all(isinstance(status.get(key), list) for key in ("appState", "eventSubscriptions", "scheduledJobs")), status
             assert len(status["eventSubscriptions"]) == health.get("eventSubscriptionCount") \
                 and len(status["scheduledJobs"]) == health.get("scheduledJobCount"), (status, health)
+            # stateKeys reads single entries without a page, names the ones the app lacks, and refuses a stray cursor.
+            stored = status["appState"][0]
+            entry = self.client.call_tool("hub_get_app_config", {"appId": str(app_id), "stateKeys": [stored["name"], "e2eNoSuchEntry"]})
+            assert entry.get("success") is True and entry.get("appState") == [stored] and "page" not in entry, entry
+            assert entry.get("stateKeysNotFound") == ["e2eNoSuchEntry"] and "nextCursor" not in entry, entry
+            none = self.client.call_tool_failure("hub_get_app_config", {"appId": str(app_id), "stateKeys": ["e2eNoSuchEntry"]})
+            assert "no entry named e2eNoSuchEntry" in str(none.get("error")), none
+            missing = self.client.call_tool_failure("hub_get_app_config", {"appId": "99999999", "stateKeys": ["any"]})
+            assert "it may not exist" in str(missing.get("error")), missing
+            self._expect_tool_refusal("hub_get_app_config", {"appId": str(app_id), "cursor": "0:0:0"}, "cursor goes with stateKeys only")
+            self._expect_tool_refusal("hub_get_app_config", {"appId": str(app_id), "stateKeys": []}, "non-empty list")
             # A local variable and a setting a rule stores in clear read masked everywhere the rule is read: a
             # cookie-named local (a live login) and an HTTP Get action's URL, whose own password holds an '@' and whose
             # apikey= is a credential name while key= is not. NativeDocumentsSpec, NativeFormsSpec and
@@ -8452,8 +9368,8 @@ def updated() {}
     @test("native_apps")
     def test_rule_health_ui_shaped_else_endif_rows(self) -> None:
         # Rules saved by the UI can carry ELSE/END-IF rows without an actType, and a stray action row
-        # the action list does not reference. Health reads those shapes without a false imbalance, and
-        # deleting the END-IF a block needs is refused. An IF moved to another condition frees its first one,
+        # the action list does not reference. Health reports no open block on them, and deleting the END-IF a block
+        # needs reports the block Rule Machine then shows open. An IF moved to another condition frees its first one,
         # and the IF block and its condition delete in one batch.
         switch = self._ensure_perm_fixture("switch_a")
         app_id, doc = self._rm_rule("UiShape", [self._rm_switch_condition(switch), self._rm_switch_condition(switch, "off")])
@@ -8468,16 +9384,16 @@ def updated() {}
             assert len(branches) == 2, values
             # Rule Machine stores no type on an END-IF, and its page has no type input.
             assert not values.get("actType." + ids[-1]), values
-            exported = self.client.call_tool("hub_export_native_app", {"sourceAppId": app_id})
+            exported = self.client.call_tool("hub_export_native_app", {"appId": app_id})
             assert exported.get("success") is True, exported
             document = json.loads(exported["jsonContent"])
             app_data = document["appData"][str(app_id)]
             doomed = {"actType." + row for row in branches}
             app_data["appSettings"] = [row for row in app_data["appSettings"] if row.get("name") not in doomed]
             app_data["appSettings"].append({"name": "actSubType.99", "type": "enum", "multiple": False,
-                                            "deviceList": {}, "value": "getIfThen"})
+                                            "deviceList": None, "value": "getIfThen"})
             imported = self.client.call_tool("hub_import_native_app", {
-                "parentHintAppId": app_id, "jsonContent": json.dumps(document),
+                "jsonContent": json.dumps(document),
                 "newName": f"{PREFIX}UIShapeImport_{_run_artifact_suffix()}", "confirm": True})
             copy_id = imported.get("newAppId")
             if copy_id:
@@ -8485,10 +9401,60 @@ def updated() {}
             assert imported.get("success") is True and copy_id, imported
             try:
                 health = self._rm_health(copy_id)
-                # The stray row 99 is not one of the rule's actions, so it is not walked.
+                # The stray row 99 is not one of the rule's actions, so Rule Machine's flags ignore it.
                 assert health.get("ok") is True and health.get("structuralIssues") == [] and not health.get("checkErrors"), health
                 # The import keeps the row ids.
-                assert "END-IF" in self._rm_refuse(copy_id, [native_delete("action", ids[-1])])
+                opened = self._rm_update(copy_id, [native_delete("action", ids[-1])])
+                assert any("END-IF" in issue for issue in opened["structuralIssues"]) and "terminator" in opened["note"], opened
+                closed = self._rm_update(copy_id, [native_change("terminator", subtype="endIf")])
+                assert not closed.get("structuralIssues"), closed
+                # One END-IF too many is refused before the change ahead of it is written; a repeat inside the IF
+                # is closed first; an Exit Rule takes a simple condition; moving the IF last leaves it open.
+                before = self._rm_ids_in_order(copy_id)
+                assert "endIf does not fit here" in self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
+                assert self._rm_ids_in_order(copy_id) == before, "a refused batch wrote its first change"
+                nested = [
+                    native_change("action", type="delayActs", subtype="getExitRule", fields=[], condition=condition),
+                    native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
+                    native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatMinute.#", "number", 5)])]
+                # So is a closer, or an Until, that does not fit the blocks its own batch opens.
+                until = native_change("action", type="repeatActs", subtype="getUntil", fields=[], expression=[condition])
+                for batch, inner in (([*nested, native_change("terminator", subtype="endIf")], "endRep"),
+                                     ([nested[2], nested[1], until], "endIf")):
+                    crossed = self._rm_refuse(copy_id, batch)
+                    assert "does not fit here" in crossed and inner in crossed, crossed
+                assert self._rm_ids_in_order(copy_id) == before, "a batch with a crossed closer wrote its first change"
+                self._rm_update(copy_id, nested)
+                before = self._rm_ids_in_order(copy_id)
+                crossed = self._rm_refuse(copy_id, [native_log("must not land"), native_change("terminator", subtype="endIf")])
+                assert "endIf does not fit here" in crossed and "endRep" in crossed, crossed
+                assert self._rm_ids_in_order(copy_id) == before, "a closer of the wrong kind was refused after the change ahead of it"
+                done = self._rm_update(copy_id, [native_change("terminator", subtype="endRep"), native_change("terminator", subtype="endIf")])
+                assert not done.get("structuralIssues") and "Exit Rule" in str(done["document"]["actions"]), done
+                # The other way round, an IF inside a repeat: Rule Machine's page offers only END-REP there.
+                inside = self._rm_update(copy_id, [nested[2], nested[1], native_log("then"), native_change("terminator", subtype="else"),
+                                                   native_log("else"), native_change("terminator", subtype="endIf"),
+                                                   native_change("terminator", subtype="endRep")])
+                assert not inside.get("structuralIssues") and "note" not in inside, inside
+                # Two IFs inside a repeat: the outer one still closes after the inner one, in a later call too. A second
+                # ELSE in one IF is saved, as Rule Machine does, and hinted at.
+                self._rm_update(copy_id, [nested[2], nested[1], nested[1], native_log("inner"), native_change("terminator", subtype="endIf")])
+                # An action Rule Machine does not offer there is taken back, and says so.
+                blocked = self._rm_call({"operation": "update", "ruleId": int(copy_id), "confirm": True,
+                                         "args": {"changes": [native_log("kept"), nested[2]]}})
+                assert blocked["results"][-1]["result"]["rolledBack"] is True, blocked
+                twice = self._rm_update(copy_id, [native_change("terminator", subtype="else"), native_change("terminator", subtype="else")])
+                assert "is a second ELSE in its IF" in twice["note"], twice
+                extra_else = self._rm_ids_in_order(copy_id)[-1]
+                finished = self._rm_update(copy_id, [native_delete("action", extra_else), native_change("terminator", subtype="endIf"),
+                                                     native_change("terminator", subtype="endRep")])
+                assert not finished.get("structuralIssues") and "note" not in finished, finished
+                rows = self._rm_ids_in_order(copy_id)
+                moved = self._rm_update(copy_id, [native_change("order", ids=[*[r for r in rows if r != rows[0]], rows[0]])])
+                assert any("END-IF" in issue for issue in moved["structuralIssues"]), moved
+                # The ELSE it left behind is this server's hint, which Rule Machine does not give.
+                assert "(ELSE) has no open IF" in moved["note"] and "note" not in done, moved
+                assert "(ELSE) has no open IF" in self._rm_health(copy_id)["note"], moved
             finally:
                 self._delete_native(copy_id)
             # Retargeting the IF to a second condition frees the first, which deletes in the same batch.
@@ -8549,6 +9515,10 @@ def updated() {}
                 "steps": [self._rm_step(form, fields={daily["name"]: "2026-01-01T08:00:00.000-0500"})]}})
             assert daily["name"] in self._rm_refused(stale) and not stale.get("partial"), stale
             form = self._rm_submit(app_id, form, fields={frequency["name"]: "Cron String"})
+            # Done would save an unfinished schedule as an empty trigger, so it is refused with the rule's own message.
+            early = self._rm_call({"operation": "form", "ruleId": app_id, "confirm": True, "args": {
+                "steps": [self._rm_step(form, control=self._rm_control(form, name="_action_previous"))]}})
+            assert "the Periodic Schedule is not complete: Enter a Cron string." in self._rm_refused(early) and not early.get("partial"), early
             cron = next(row for row in form["fields"] if row["name"].startswith("cronStr"))
             form = self._rm_form(app_id, self._rm_step(form, fields={cron["name"]: "0 0/5 * * * ?"}))
             form = self._rm_submit(app_id, form, control=self._rm_control(form, name="_action_previous"))
@@ -8693,7 +9663,7 @@ def updated() {}
             original, original_slots = self._rm_wait_slots(created)
             action_id = str(original["id"])
             form = self._rm_open(app_id, "selectActions")
-            edit = [row for row in form["controls"] if row.get("kind") == "button"
+            edit = [row for row in form_controls(form) if row.get("kind") == "button"
                     and row.get("name", "").split(".")[0] == action_id and row.get("controlId", "").endswith("||doAct")]
             assert len(edit) == 1, form
             form = self._rm_submit(app_id, form, control=edit[0])
@@ -8708,7 +9678,7 @@ def updated() {}
             form = self._rm_submit(app_id, form, fields={added[0]: "Mode"})
             form = self._rm_submit(app_id, form, fields={"modesX" + slot: [day]})
             for name in ("hasAll", "doneWaits"):
-                if not any(row.get("name") == name for row in form["controls"]):
+                if not any(row.get("name") == name for row in form_controls(form)):
                     form = self._rm_open(app_id, "doActPage")
                 form = self._rm_submit(app_id, form, control=self._rm_control(form, name=name))
             # Both reads come while the added event is still an open, uncompiled edit: they must not render the
@@ -8749,7 +9719,9 @@ def updated() {}
             self._rm_assert_stored(values, condition, {"rDev": [switch], "rCustomAttr": "switch", "state": "on"}, sep="_")
             page = self._rm_page(app_id)
             assert "fired" in page and "Broken Condition" not in page, page[:600]
-            # Repeat While takes the same expression tokens, on create and on edit.
+            # Repeat While takes the same expression tokens, on create and on edit. Without its time Rule Machine offers no Done.
+            untimed = self._rm_refuse(app_id, [native_change("action", type="repeatActs", subtype="getWhile", expression=[condition], fields=[])])
+            assert "does not offer Done" in untimed and "repeatSecond." in untimed, untimed
             looped = self._rm_update(app_id, [native_change("action", type="repeatActs", subtype="getWhile", expression=[condition],
                                                             fields=[native_field("repeatSecond.#", "decimal", 10)]),
                                               native_log("looping"), native_change("terminator", subtype="endRep")])["document"]
@@ -8759,6 +9731,20 @@ def updated() {}
                                                    fields=[native_field("repeatSecond.#", "decimal", 20)])])
             page = self._rm_page(app_id)
             assert "looping" in page and "END-REP" in page and "Broken Condition" not in page, page[:600]
+            # Repeat Until closes its repeat itself, so the IF around it ends without a hint.
+            until = self._rm_update(app_id, [
+                native_change("action", type="condActs", subtype="getIfThen", fields=[], expression=[condition]),
+                native_change("action", type="repeatActs", subtype="getRepeat", fields=[native_field("repeatSecond.#", "decimal", 10)]),
+                native_log("until body"),
+                native_change("action", type="repeatActs", subtype="getUntil", fields=[], expression=[condition]),
+                native_change("terminator", subtype="endIf")])
+            assert [row["value"]["method"] for row in until["document"]["actions"]][-3:] == ["getLogMsg", "getUntil", "getEndIf"], until
+            assert "structuralIssues" not in until and "Hint" not in str(until.get("note")), until
+            until_id = until["document"]["actions"][-2]["id"]
+            self._rm_refuse(app_id, [native_change("action", type="repeatActs", subtype="getUntil", fields=[], expression=["999999"])])
+            self._rm_update(app_id, [native_change("action", id=str(until_id), type="repeatActs", subtype="getUntil",
+                                                   expression=["NOT", condition], fields=[])])
+            assert "Until" in self._rm_page(app_id)
         finally:
             self._delete_native(app_id)
 
@@ -9055,7 +10041,7 @@ def updated() {}
             self._rm_submit(app_id, repeated, control=self._rm_control(repeated, name="actionDone"))
             health = self._rm_health(app_id)
             assert any("repeat" in str(issue).lower() for issue in health.get("structuralIssues", [])), health
-            # The write succeeds only once the block is balanced and the rule compiles.
+            # Rule Machine offers END-REP while the repeat is open, and not once it is closed.
             self._rm_update(app_id, [native_change("terminator", subtype="endRep")])
             health = self._rm_health(app_id)
             assert not health.get("structuralIssues"), health
@@ -9877,11 +10863,11 @@ def updated() {}
 
     # ---- actions backed by other built-in apps ----
 
-    def _installed_app_rows(self) -> list[dict]:
+    def _installed_app_rows(self, **args: Any) -> list[dict]:
         rows: list[dict] = []
         cursor: str | None = ""
         while cursor is not None:
-            page = self.client.call_tool("hub_list_apps", {"scope": "instances", "cursor": cursor})
+            page = self.client.call_tool("hub_list_apps", {"scope": "instances", "cursor": cursor, **args})
             assert isinstance(page.get("apps"), list), f"hub_list_apps(instances) failed: {page}"
             rows += [a for a in page["apps"] if isinstance(a, dict)]
             cursor = page.get("nextCursor")
@@ -9913,17 +10899,20 @@ def updated() {}
         """A BUILTIN_APP_FIXTURES app's id: found by label, else created by appType and configured with
         `configure` (_native_app_configure steps, in order). A half-built instance is deleted, not kept,
         so the next run does not find a fixture missing part of its setup."""
-        label, _, app_type = self.BUILTIN_APP_FIXTURES[key]
+        label, app_type, parent_type = self.BUILTIN_APP_FIXTURES[key]
         found = self._app_row_by_label(rows, label)
         if found is not None:
             return str(found["id"])
         # The thermostat apps' first page renders no label input and needs its thermostat for the
         # Done, so they are created with create_fields and labelled by their last configure step.
-        create_args = {"appType": app_type, "fields": create_fields} if create_fields else {"appType": app_type, "name": label}
-        created = self.client.call_tool("hub_set_native_app", {"operation": "create", "args": create_args, "confirm": True})
+        create_args = {"appType": parent_type, "childType": app_type} | ({"fields": create_fields} if create_fields else {"name": label})
+        before = {str(r["id"]) for r in self._installed_app_rows(includeHidden=True)}
+        created = self.client.call_tool_result("hub_set_native_app", {"operation": "create", "args": create_args, "confirm": True})
+        # A failed create can name the app it left, or another app the hub answered with: only a new one is deleted below.
         app_id = created.get("appId")
-        assert app_id and created.get("appType") == app_type, created
+        assert app_id and str(app_id) not in before, created
         try:
+            assert created.get("success") is True and created.get("appType") == app_type, created
             for step in configure:
                 done = self._native_app_configure(app_id, step)
                 assert done.get("success") is True, f"configuring the {label} fixture: {step} failed: {done}"
@@ -10256,6 +11245,9 @@ def updated() {}
                                                           native_log("trigger recovery")])
         copy_id = None
         try:
+            # The rule pauses itself, so its copy must pause itself and not the rule it replaces.
+            self._rm_update(app_id, [self._rm_action("rulesActs", "getPauseResumeRules", [
+                ("pR", "bool", False), ("pauseRuleType", "enum", "Rule Machine"), ("pauseRule", "enum", [str(app_id)])])])
             stopped = self.client.call_tool("hub_call_rule", {"ruleId": app_id, "action": "stop"})
             assert stopped.get("success") is True, stopped
             # The edit and the restore both keep the rule stopped.
@@ -10275,6 +11267,7 @@ def updated() {}
             self.created_native_app_ids.append(copy_id)
             doc = self._native_rule_document(copy_id)
             assert len(doc["triggers"]) == 2 and doc["health"]["stopped"] is True and doc["health"]["eventSubscriptionCount"] == 0, doc
+            assert [v for k, v in self._rm_values(copy_id).items() if k.startswith("pauseRule.")] == [[copy_id]], copied
             again = self._rm_restore(key)
             assert again.get("alreadyRestored") is True and str(again.get("ruleId")) == copy_id, again
         finally:
@@ -10323,8 +11316,7 @@ def updated() {}
     @test("native_apps")
     def test_rm_rule_restore_of_a_deleted_rule_uses_the_exact_copy(self) -> None:
         # Deleting a rule captures it; restoring that backup imports it as a new rule with its rows and settings.
-        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back. A paused
-        # rule's label tag makes the App Cloner ask for a file name, so this covers that prompt too.
+        # A Set Variable Token action's position (valToken) is no credential, so the copy brings it back.
         switch = self._ensure_perm_fixture("switch_a")
         names = self._ensure_perm_variables("sv_string", "sv_str_src")
         app_id, created = self._rm_rule("RestoreDeleted", [self._rm_switch_condition(switch), self._rm_switch_trigger(switch),
@@ -10500,7 +11492,7 @@ def updated() {}
         opened = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(app_id),
             "args": {"steps": [{"kind": "open", "page": page}]}, "confirm": True})
         assert opened.get("success") is True, opened
-        controls = [row for row in opened["controls"] if row.get("name") == name]
+        controls = [row for row in form_controls(opened) if row.get("name") == name]
         assert len(controls) == 1, opened
         result = self.client.call_tool("hub_set_rule", {"operation": "form", "ruleId": int(app_id),
             "args": {"steps": [{"kind": "submit", "expectPage": opened["page"]["name"],
@@ -10791,7 +11783,7 @@ def updated() {}
             parent = next((r for r in self._installed_app_rows() if r.get("type") == "Button Controllers"), None)
             if parent is None:
                 # The parent installs with its first controller, which is removed again.
-                first = self._native_app("create", {"appType": "button_controller", "fields": {"buttonDev": [device_id]}})
+                first = self._native_app("create", {"appType": "Button Controllers", "fields": {"buttonDev": [device_id]}})
                 assert first.get("appId"), f"bootstrapping the Button Controllers parent failed: {first}"
                 self.created_native_app_ids.append(str(first["appId"]))
                 self._delete_native(first["appId"], gateway="hub_manage_native_rules_and_apps")
@@ -10957,6 +11949,47 @@ def updated() {}
 
     # ---- tests that keep their OWN rule (create/delete/lifecycle contracts) ----
 
+
+    @test("native_apps")
+    def test_delete_native_app_state_only(self) -> None:
+        # stateOnly empties an app's stored state and keeps the app and its settings; its backup puts the state back.
+        app_id, _ = self._rm_rule("StateOnly", [native_log('state only\tC:\\dir\\ "q"')])
+
+        def state_rows() -> int:
+            return len(self.client.call_tool("hub_get_app_config", {
+                "appId": app_id, "includeStatus": True}).get("appState") or [])
+        try:
+            settings = self._rm_settings(app_id)
+            before = state_rows()
+            for args, expected in (
+                    ({"stateOnly": True, "force": True, "confirm": True}, "cannot be combined with force"),
+                    ({"stateOnly": "true", "confirm": True}, "stateOnly must be true or false"),
+                    ({"stateOnly": None, "confirm": True}, "stateOnly must be true or false"),
+                    ({"force": "true", "confirm": True}, "force must be true or false"),
+                    ({"stateOnly": True}, "confirm")):
+                try:
+                    refused = self.client.call_tool("hub_delete_native_app", {"appId": app_id, **args})
+                except McpToolError as exc:
+                    assert expected in str(exc), exc
+                else:
+                    raise AssertionError(f"{args} was not refused: {refused}")
+            assert state_rows() == before, "a refused call cleared the state"
+            cleared = self.client.call_tool("hub_delete_native_app", {"appId": app_id, "stateOnly": True, "confirm": True})
+            assert cleared.get("success") is True and cleared.get("mode") == "clearState", cleared
+            # Reading the rule opens its page, which writes a few starting values again.
+            assert state_rows() < before and self._rm_settings(app_id) == settings, "stateOnly did not clear just the state"
+            assert not self._native_rule_document(app_id)["actions"], "the cleared rule still has its action"
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
+            if str(restored.get("ruleId") or app_id) != str(app_id):
+                self.created_native_app_ids.append(str(restored["ruleId"]))
+            assert str(restored.get("ruleId")) == str(app_id), f"the rule was not restored in place: {restored}"
+            assert restored.get("success") is True and state_rows() >= before, restored
+            assert self._rm_settings(app_id) == settings, "the restore changed the rule's settings"
+            self._assert_rule_healthy(app_id)
+        finally:
+            with self._teardown_step(f"deleting rule {app_id}"):
+                self._delete_native(app_id)
 
     @test("native_apps")
     def test_set_native_app_button_edit(self) -> None:
@@ -11199,6 +12232,11 @@ def updated() {}
         assert ran.get("success") is True and ran.get("rmAction") == "ruleBuilderRun", ran
         dark = self._wait_attribute(switch_id, "switch", "off", timeoutMs=8000)
         assert dark.get("converged") is True, f"the Visual Rule's actions did not turn the switch off: {dark}"
+        # The hub answers success:true for a paused rule's run too and runs nothing, so the tool refuses it.
+        self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": "pause"})
+        held = self.client.call_tool_failure("hub_call_rule", {"ruleId": int(rule_id), "action": "actions"})
+        assert held.get("paused") is True and "is paused" in str(held.get("error")), held
+        self.client.call_tool("hub_call_rule", {"ruleId": int(rule_id), "action": "resume"})
 
     def _visual_rule_edit_refused(self, rule_id: Any, definition: dict, unchanged: dict) -> dict:
         """An edit the hub's validation refuses: nothing is saved, so the rule reads back exactly as before."""
@@ -11239,6 +12277,25 @@ def updated() {}
             row = self._visual_rule_row(rule_id)
             assert row is not None and row.get("version") == "2.0" and row.get("status") == "active", row
 
+            # Clearing the rule's state drops its document; the backup puts it back under the same id.
+            cleared = self.client.call_tool("hub_delete_native_app", {"appId": int(rule_id), "stateOnly": True, "confirm": True})
+            assert cleared.get("success") is True and cleared.get("mode") == "clearState", cleared
+            emptied = self._get_visual_rule(rule_id)
+            assert not emptied.get("definition"), f"the clear left the definition in place: {emptied}"
+            restored = self.client.call_tool("hub_restore_backup", {
+                "scope": "source", "backupKey": cleared["backup"]["backupKey"], "confirm": True})
+            if str(restored.get("ruleId") or rule_id) != str(rule_id):
+                self.created_native_app_ids.append(str(restored["ruleId"]))
+            assert restored.get("success") is True and str(restored.get("ruleId")) == str(rule_id), \
+                f"the cleared rule was not restored in place: {restored}"
+            back = self._get_visual_rule(rule_id)
+            assert back.get("name") == got.get("name") and back.get("definition") == got.get("definition"), back
+            # The hub checks no document of a disabled rule, so the clear is refused.
+            self.client.call_tool("hub_set_app_disabled", {"appId": int(rule_id), "disabled": True})
+            kept = self.client.call_tool_failure("hub_delete_native_app", {"appId": int(rule_id), "stateOnly": True, "confirm": True})
+            assert "could not check its document" in str(kept.get("error")) and str(kept.get("note")).startswith("Nothing was cleared"), kept
+            self.client.call_tool("hub_set_app_disabled", {"appId": int(rule_id), "disabled": False})
+            assert self._get_visual_rule(rule_id).get("definition") == got.get("definition"), "the refused clear changed the rule"
             self._check_visual_rule_call_rule(rule_id, switch_id)
 
             held = self._set_visual_rule(name=f"{name}Held", definition=self._vrb_definition(switch_id, "Turns off"), paused=True)
@@ -11646,6 +12703,15 @@ def updated() {}
             assert ob.get("enabled") is True, "OAuth reported success but not enabled"
             assert ob.get("clientId"), "OAuth enabled but no clientId returned"
 
+            # The hub's refusal for an app it does not have comes back with a note about the ID, not the source.
+            no_app = self.client.call_tool_failure("hub_manage_code", {
+                "tool": "hub_update_app",
+                "args": {"appId": "2147483000", "confirm": True,
+                         "oauth": {"enabled": True, "clientId": "bat-e2e", "clientSecret": "bat-e2e"}},
+            })
+            assert "did not find the app" in str(no_app.get("note")), \
+                f"OAuth on an app id that does not exist did not point at the id: {no_app.get('error')!r}"
+
             # The app delete does not report success for an id that does not exist.
             missing = self.client.call_tool_failure("hub_manage_code", {
                 "tool": "hub_delete_item",
@@ -11659,6 +12725,10 @@ def updated() {}
                 "tool": "hub_create_app", "args": {"codeAppId": 2147483000, "confirm": True}})
             assert "exist in Apps Code" in str(no_class.get("error")), \
                 f"creating an instance of an Apps Code id that does not exist was not refused: {no_class}"
+            # Past the hub's id range: refused, never wrapped onto another app's id.
+            for tool, bad in (("hub_create_app", {"codeAppId": 2**32 + 2147483000}),
+                              ("hub_update_app", {"appId": 2**32 + 2147483000, "source": "// never saved"})):
+                self._expect_tool_refusal("hub_manage_code", {"tool": tool, "args": {**bad, "confirm": True}}, "within the hub's id range")
 
             print(f"    APP_CODE_UPDATE ok -- v{version_before}->v{version_after}; compile error, lock conflict and unknown codeAppId all refused with no write; OAuth leg checked")
         finally:
@@ -11935,6 +13005,13 @@ def updated() {}
 
             # Save new code AND fire updated() on the instance in one call.
             source_v2 = source_v1.replace("TRIGGER-LEG-MARKER-V1", "TRIGGER-LEG-MARKER-V2")
+            # A bad argument is refused before the save, so the code keeps its first version.
+            for bad, needle in (({"source": source_v2, "triggerUpdated": 5.7}, "triggerUpdated must be the id of a running app"),
+                                ({"source": 123}, "source must be the Groovy code as a string")):
+                self._expect_tool_refusal("hub_update_app", {"appId": code_app_id, "confirm": True, **bad}, needle)
+            kept = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_source", "args": {"type": "app", "id": code_app_id}})
+            assert "TRIGGER-LEG-MARKER-V1" in str(kept.get("source")), f"a refused update changed the code: {str(kept)[:400]}"
             res = self.client.call_tool("hub_manage_code", {
                 "tool": "hub_update_app",
                 "args": {"appId": code_app_id, "source": source_v2,
@@ -12212,7 +13289,7 @@ def updated() {}
                 return [row for holder in holders for row in (holder.get("disabled") or [])]
 
             def buttons_of(res: dict) -> dict:
-                return {c.get("name"): c for c in (res.get("controls") or []) if c.get("kind") == "button"}
+                return {c.get("name"): c for c in form_controls(res) if c.get("kind") == "button"}
 
             # (a) Nothing disabled yet: no flagged paragraph; the disable buttons follow the action
             # index (1 and 3), not the row position, and each carries a controlId.
@@ -12280,7 +13357,7 @@ def updated() {}
         want = [str(m["id"]) for m in modes[:2]]
 
         label = f"{PREFIX}NotifierModes"
-        created = self._native_app("create", {"appType": "notifier", "name": label})
+        created = self._native_app("create", {"appType": "Notifications", "name": label})
         app_id = (created or {}).get("appId") or self._find_app_id_by_label(label)
         assert app_id, f"notifier create did not return an app_id: {created}"
         self.created_native_app_ids.append(str(app_id))
@@ -12307,6 +13384,23 @@ def updated() {}
             assert other.get("fingerprint") == "sections not a list" \
                 and "page.hrefs" in str(other.get("note")) and "section='builtin_app_tools_apps'" in str(other.get("note")), \
                 f"an unknown page should fail with a note pointing at page.hrefs and the guide: {other}"
+            refused = self._native_app("form", {"steps": [{"kind": "open", "page": "noSuchPage"}]}, app_id, refused=True)
+            assert refused.get("error") == f"App {app_id} has no page named 'noSuchPage'", refused
+            # Deleted while disabled, the app comes back disabled and with every mode it was limited to.
+            self.client.call_tool("hub_manage_native_rules_and_apps", {
+                "tool": "hub_set_app_disabled", "args": {"appId": app_id, "disabled": True}})
+            deleted = self.client.call_tool("hub_manage_native_rules_and_apps", {
+                "tool": "hub_delete_native_app", "args": {"appId": app_id, "confirm": True}})
+            assert deleted.get("success") is True, deleted
+            restored = self.client.call_tool_result("hub_manage_backup", {"tool": "hub_restore_backup", "args": {
+                "scope": "source", "backupKey": deleted["backup"]["backupKey"], "confirm": True}})
+            self._untrack_native_app(app_id)
+            app_id = restored.get("importedAppId") or restored.get("ruleId") or app_id
+            self.created_native_app_ids.append(str(app_id))
+            assert restored.get("success") is True and "so it is left disabled" in restored["note"], restored
+            back = self.client.call_tool("hub_read_apps_code", {
+                "tool": "hub_get_app_config", "args": {"appId": app_id, "includeSettings": True}})
+            assert back["app"].get("disabled") is True and sorted(map(str, back["settings"].get("modes") or [])) == sorted(want), back
         finally:
             self._delete_native(app_id, gateway="hub_manage_native_rules_and_apps")
 
@@ -12503,13 +13597,32 @@ def updated() {}
         while cursor is not None and hpm is None:
             page = self.client.call_tool("hub_list_apps", {"scope": "instances", "filter": "user", "cursor": cursor})
             hpm = next((a for a in (page.get("apps") or [])
-                        if "package manager" in f"{a.get('name') or ''} {a.get('label') or ''}".lower()), None)
+                        if a.get("type") == "Hubitat Package Manager"), None)
             cursor = page.get("nextCursor")
+        if ephemeral_lane():
+            self._expect_tool_refusal("hub_list_hpm_packages", {"includeDrift": "true"}, "includeDrift must be true or false")
+            self._expect_tool_refusal("hub_list_hpm_packages", {"packageFilter": "x"}, "packageFilter needs includeDrift=true")
         if hpm is None:
+            self._expect_tool_refusal("hub_list_hpm_packages", {}, "HPM not found in installed apps")
             print("    Hubitat Package Manager not installed on this hub -- only the MCP server app checked")
             return
         count = check(hpm.get("id"), "Hubitat Package Manager")
         print(f"    Hubitat Package Manager: {count} settings read, no credential-named value exposed")
+
+        # hub_list_hpm_packages reads the same HPM's own package records, bundles included.
+        listed = self.client.call_tool("hub_list_hpm_packages", {"hpmAppId": str(hpm.get("id")), "includeDrift": True})
+        assert listed.get("success") is True and listed.get("hpmAppId") == str(hpm.get("id")), \
+            f"hub_list_hpm_packages failed on the HPM found: {str(listed)[:400]}"
+        for pkg in listed.get("packages") or []:
+            assert {"manifestUrl", "packageName", "apps", "drivers", "bundles", "files"} <= set(pkg), \
+                f"package record missing fields: {sorted(pkg)}"
+            assert all("location" not in c for c in pkg["apps"] + pkg["drivers"]), \
+                f"app/driver records carry only what a caller acts on: {pkg['apps'][:1]}"
+        drift = listed.get("drift") or {}
+        assert {"packagesChecked", "packagesWithDrift", "totalDriftSignals", "packages"} <= set(drift), \
+            f"drift block shape wrong: {sorted(drift)}"
+        assert not {"summary", "dataQualityWarnings", "limitations"} & set(drift), f"dropped drift keys came back: {sorted(drift)}"
+        print(f"    hub_list_hpm_packages: {listed.get('count')} packages, {drift.get('totalDriftSignals')} drift signals")
 
     # -----------------------------------------------------------------------
     # GROUP 4g: device_swap -- hub_call_device_swap over the hub's own swap endpoints
@@ -12737,6 +13850,13 @@ def updated() {}
         assert detailed.get("type"), f"hub variable read-back carries no type metadata: {detailed}"
         assert detailed.get("meshShared") is False and detailed.get("linked") is False and "detailsError" not in detailed, \
             f"hub_get_variable(includeDependents) did not carry the Hub Variables page details: {detailed}"
+        # The name is trimmed, as create trims it: a trailing space still sets the hub variable.
+        spaced = self.client.call_tool("hub_manage_variables", {
+            "tool": "hub_set_variable", "args": {"name": f"{var_name} ", "value": "round-trip-v2"}})
+        assert spaced.get("source") == "hub" and spaced.get("name") == var_name, \
+            f"a trailing-space name did not set the hub variable: {spaced}"
+        reread = self.client.call_tool("hub_read_variables", {"tool": "hub_get_variable", "args": {"name": f" {var_name}"}})
+        assert reread.get("value") == "round-trip-v2", f"the trailing-space set did not reach the hub variable: {reread}"
 
         # DELETE -- response carries deleted/previousValue; the gone-check below binds
         # the real effect, so a relay 504 skips the response-shape assertions.
@@ -12754,7 +13874,7 @@ def updated() {}
             assert deleted.get("success") is True and deleted.get("deleted") is True, \
                 f"hub_delete_variable failed: {deleted}"
             assert deleted.get("source") == "hub", f"delete resolved the wrong namespace: {deleted}"
-            assert deleted.get("previousValue") == "round-trip-v1", \
+            assert deleted.get("previousValue") == "round-trip-v2", \
                 f"delete did not report the previous value: {deleted}"
             assert "ruleEngineCopyDeleted" not in deleted, \
                 f"a delete with the legacy engine off reported on its variables: {deleted}"
@@ -13006,6 +14126,7 @@ def updated() {}
         # variables array, each variable write landed in the real namespace, and the
         # response carries per-item success + the value that actually persisted.
         names = [f"{PREFIX}BulkVar_{letter}" for letter in ("A", "B", "C", "D")]
+        long_names = [f"{PREFIX}LongVar_{i}" for i in range(14)]
         items = [
             {"name": names[0], "type": "Number", "value": 1},
             {"name": names[1], "type": "String", "value": "two"},
@@ -13106,7 +14227,28 @@ def updated() {}
                 f"the refused item does not say nothing was changed: {mixed}"
             assert self._hub_variable_visible_in_bulk(good_name, strict=True), f"the good item {good_name} was not created: {mixed}"
             assert not self._hub_variable_visible_in_bulk(bad_name, strict=True), "a refused bulk name left a variable behind"
+
+            # Each of these letters takes seven bytes escaped, so the 14 values cannot share one response:
+            # a paged listing sends fewer of them a page instead of an oversize envelope.
+            self.created_variable_names.extend(long_names)
+            for start in range(0, len(long_names), 7):
+                self._create_hub_variables_visible(
+                    [{"name": n, "type": "String", "value": "\u00e9" * 1024} for n in long_names[start:start + 7]])
+            listed, pages, cursor = [], 0, ""
+            while cursor is not None:
+                page = self.client.call_tool("hub_read_variables", {
+                    "tool": "hub_list_variables", "args": {"type": "String", "cursor": cursor}})
+                assert isinstance(page.get("hubVariables"), list), \
+                    f"page {pages + 1} of the long variables came back without its rows: {str(page)[:400]}"
+                listed += [v.get("name") for v in page["hubVariables"]]
+                pages, cursor = pages + 1, page.get("nextCursor")
+            assert pages > 1 and set(long_names) <= set(listed) and len(listed) == len(set(listed)), \
+                f"{pages} page(s) did not list each long variable once: {listed}"
         finally:
+            # Now, not deferred: while these exist an unpaged listing is too large for every later test.
+            for n in long_names:
+                if n in self.created_variable_names:
+                    self._delete_variable_safe(n, inline=True)
             for n in names:
                 self._delete_variable_safe(n)
             self._delete_variable_safe(f"{PREFIX}BulkVar_E")
@@ -13432,12 +14574,91 @@ def updated() {}
     @test("system_tools")
     def test_get_modes(self) -> None:
         result = self.client.call_tool("hub_list_modes")
-        # Should have modes list and currentMode
-        assert result is not None, "hub_list_modes returned None"
-        # Accept various response shapes
-        has_modes = ("modes" in result if isinstance(result, dict) else isinstance(result, list))
-        assert has_modes or "currentMode" in result, \
-            f"hub_list_modes response missing modes/currentMode: {list(result.keys()) if isinstance(result, dict) else type(result)}"
+        assert isinstance(result, dict), f"hub_list_modes returned {type(result).__name__}"
+        modes = result.get("modes")
+        assert isinstance(modes, list) and modes, f"hub_list_modes returned no modes: {sorted(result.keys())}"
+        for m in modes:
+            assert {"id", "name", "icon"} <= set(m.keys()), f"mode entry missing id/name/icon: {m}"
+        current_id = result.get("currentModeId")
+        assert current_id is not None, f"hub_list_modes missing currentModeId: {sorted(result.keys())}"
+        current = next((m for m in modes if str(m.get("id")) == str(current_id)), None)
+        assert current is not None and current.get("name") == result.get("currentMode"), \
+            f"currentMode {result.get('currentMode')!r} does not match currentModeId {current_id!r}: {modes}"
+        mm = result.get("modeManager")
+        if isinstance(mm, dict):
+            assert {"selected", "appId", "legacyAppId", "easyModeManagerAppId"} <= set(mm.keys()), \
+                f"modeManager block missing keys: {mm}"
+            assert "easyConditions" in mm or mm.get("easyConditionsUnavailable"), \
+                f"modeManager has neither easyConditions nor easyConditionsUnavailable: {mm}"
+
+        # HSM leg: read the status; never arm intrusion on a real hub from e2e. When HSM is installed, send only
+        # commands that leave its state as it is; when it is not, set_hsm must refuse.
+        hsm = self.client.call_tool("hub_get_hsm_status", {})
+        assert isinstance(hsm, dict) and "status" in hsm, f"hub_get_hsm_status shape: {hsm}"
+        assert not {"statusText", "armCommands", "alert"} & set(hsm), f"hub_get_hsm_status still carries dropped keys: {hsm}"
+        print(f"    HSM status: {hsm.get('status')!r}")
+        if hsm.get("status") is None:
+            assert "not set up" in (hsm.get("note") or ""), f"no HSM status and no setup note: {hsm}"
+            try:
+                self.client.call_tool("hub_set_hsm", {"armCommand": "disarm"})
+            except McpToolError as exc:
+                assert "nothing was sent" in str(exc), f"set_hsm without HSM: unexpected error: {exc}"
+            else:
+                raise AssertionError("hub_set_hsm succeeded on a hub without HSM")
+        else:
+            assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
+            assert "stateError" not in hsm and "activeAlert" in hsm and isinstance(hsm.get("monitoring"), list), \
+                f"HSM's own state not read: {hsm}"
+            assert not any(e.startswith(("pushed", "switch")) for e in hsm["monitoring"]), f"a button or switch is not a monitored sensor: {hsm}"
+            assert "exitDelayEnds" not in hsm or str(hsm["status"]).startswith("arming"), f"HSM exit delay: {hsm}"
+            assert isinstance(hsm.get("rules"), list) and all({"id", "name"} <= set(r) and isinstance(r.get("armed"), bool)
+                                                             for r in hsm["rules"]), f"HSM rules: {hsm}"
+            if hsm["lastAlert"] is not None:
+                assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
+            # An arming... status is skipped: its exit delay can end before the command.
+            status = hsm["status"]
+            assert not hsm.get("disabled"), "the test hub's HSM app is disabled: enable it in the hub UI"
+            same = {"armedAway": "armAway", "armedHome": "armHome", "armedNight": "armNight"}.get(status)
+            if same:
+                rt = self.client.call_tool("hub_set_hsm", {"armCommand": same})
+                assert rt.get("success") is True and rt.get("status") == status, f"no-change set_hsm: {rt}"
+                assert "nothing was sent" in (rt.get("note") or ""), f"no-change set_hsm should send nothing: {rt}"
+            elif status in ("disarmed", "allDisarmed") and hsm["activeAlert"] is None:
+                # These are sent although nothing changes. disarm arms the HSM rules when none is armed, so it is
+                # sent only when one is; disarmRules is sent only when none is.
+                noop = "disarmRules" if not any(r["armed"] and not r.get("disabled") for r in hsm["rules"]) else "disarm" if status == "disarmed" else None
+                for command in filter(None, (noop, "cancelAlerts")):
+                    sent = self.client.call_tool("hub_set_hsm", {"armCommand": command})
+                    assert sent.get("success") is True and sent.get("status") == status, f"{command}: {sent}"
+                    assert "outcomeUnknown" not in sent, f"{command} was not confirmed: {sent}"
+                    assert "nothing was sent" not in (sent.get("note") or ""), f"{command} was not sent: {sent}"
+                    if command == "disarmRules":
+                        # HSM reports every enabled rule, also one that was not armed.
+                        assert sorted(sent.get("rulesDisarmed") or []) == sorted(r["name"] for r in hsm["rules"] if not r.get("disabled")), \
+                            f"HSM's own rule events were not reported: {sent}"
+                after = self.client.call_tool("hub_get_hsm_status", {})
+                assert (after["status"], after["rules"], after["activeAlert"]) == (status, hsm["rules"], None), \
+                    f"HSM changed: before {hsm}, after {after}"
+                # A disabled HSM app ignores every command, so nothing is sent to it.
+                found = self.client.call_tool("hub_list_apps", {"scope": "instances", "nameFilter": "Safety Monitor"})
+                hsm_id = next(a["id"] for a in found["apps"] if "Safety Monitor" in str(a.get("type")))
+                try:
+                    self._set_app_disabled(hsm_id, True)
+                    off = self.client.call_tool("hub_get_hsm_status", {})
+                    assert off.get("disabled") is True and off["monitoring"] == [], f"disabled HSM app not reported: {off}"
+                    try:
+                        refused = self.client.call_tool("hub_set_hsm", {"armCommand": "disarm"})
+                    except McpToolError as exc:
+                        refused = str(exc)
+                    assert "The HSM app is disabled" in str(refused) and "Nothing was sent" in str(refused), \
+                        f"set_hsm with HSM disabled: {refused}"
+                finally:
+                    self._set_app_disabled(hsm_id, False)
+                back = self.client.call_tool("hub_get_hsm_status", {})
+                assert "disabled" not in back and all(back[k] == hsm[k] for k in ("status", "monitoring", "rules")), \
+                    f"HSM changed after it was enabled again: before {hsm}, after {back}"
+            else:
+                print(f"    [SKIP] HSM is {status!r} with alert {hsm['activeAlert']}; set_hsm round-trip skipped")
 
     @test("system_tools")
     def test_get_network_settings(self) -> None:
@@ -13459,6 +14680,13 @@ def updated() {}
         for key in ("staticGateway", "staticSubnetMask", "ethernetAutoneg", "wifiSsid",
                     "hasEthernet", "hasWiFi", "currentWifiAddress"):
             assert key in net, f"network block missing {key}: {sorted(net.keys())}"
+        # UI access limits and HTTPS come from the hub's own pages; only the switch, never the certificate.
+        limit = net.get("accessLimit")
+        assert isinstance(limit, dict) and limit.get("mode") in ("unrestricted", "addresses", "subnets") \
+            and isinstance(limit.get("entries"), list), f"accessLimit not read: {type(limit).__name__}"
+        assert isinstance(net.get("uiSslEnabled"), bool), f"uiSslEnabled not read: {net.get('uiSslEnabled')!r}"
+        assert not {"certificate", "privateKey", "clientAddress"} & (set(net) | set(limit)), \
+            f"network block passed on a field it must drop: {sorted(net)}"
         # The block never carries a currentLanAddress field (the LAN address is the top-level localIP).
         assert "currentLanAddress" not in net, \
             f"network block must not carry the LAN address (it is the top-level localIP): {sorted(net.keys())}"
@@ -13842,7 +15070,7 @@ def updated() {}
         # picks the mode with that id, and a create reports the NEW mode's id. A name the hub refuses
         # changes nothing. The id used as the name belongs to an anchor mode this test makes, so modes
         # left by a run stopped midway are recognisable.
-        anchor_name, early_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly"
+        anchor_name, early_name, new_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly", f"{PREFIX}ModeNew"
         too_long = "x" * 600
 
         def listed() -> list:
@@ -13860,18 +15088,21 @@ def updated() {}
 
         modes = listed()
         anchors = {str(m["id"]) for m in modes if m.get("name") == anchor_name}
-        delete_made(modes, anchors | {anchor_name, early_name})
+        delete_made(modes, anchors | {anchor_name, anchor_name.swapcase(), early_name, new_name})
         modes = listed()
         known = {str(m.get("id")) for m in modes}
         taken = None
         try:
             # Made before the anchor, so it is listed before it: a lookup that takes the first match finds this one.
             early = str(mode("create", name=early_name).get("modeId"))
-            taken = str(mode("create", name=anchor_name).get("modeId"))
+            taken = str(mode("create", name=new_name).get("modeId"))
             made = {str(m["id"]): m.get("name") for m in listed() if str(m["id"]) not in known}
-            assert made == {early: early_name, taken: anchor_name}, f"the creates returned ids {early} and {taken}: {made}"
-            if taken in {str(m.get("name")) for m in modes}:
-                raise SkipTest(f"this hub already has a mode named {taken}, the id the anchor mode got")
+            assert made == {early: early_name, taken: new_name}, f"the creates returned ids {early} and {taken}: {made}"
+            # Checked before any mode gets the anchor's name: cleanup deletes every mode named like an anchor's id.
+            clash = {early, taken} & {str(m.get("name")) for m in modes}
+            if clash:
+                raise SkipTest(f"this hub already has a mode named like an id this test got: {sorted(clash)}")
+            mode("rename", mode=taken, name=anchor_name)
             mode("rename", mode=early, name=taken)
             # `early` is now named like the anchor's id: the id must still pick the anchor.
             mode("rename", mode=taken, name=anchor_name)
@@ -13882,20 +15113,28 @@ def updated() {}
             made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
             assert new_id not in (early, taken) and made == {early: taken, taken: anchor_name, new_id: taken}, \
                 f"a second mode {taken!r} must return its own id, not {new_id}: {made}"
-            # The hub activates by name, so it cannot tell two modes of one name apart.
+            # The hub activates by name, so it cannot tell two modes of one name apart: refused by id and by name.
+            mode("rename", mode=early, name=anchor_name)
             current = self.client.call_tool("hub_list_modes", {}).get("currentMode")
             try:
-                self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": new_id}, "shares the name")
+                self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": early}, "shares the name")
+                self._expect_tool_refusal("hub_manage_mode", {"action": "delete", "mode": anchor_name, "confirm": True}, "matches 2 modes")
             finally:
                 if self.client.call_tool("hub_list_modes", {}).get("currentMode") != current:
                     mode("activate", mode=current)
+            # Names that differ only by case: the exact one is picked, not the first in the list. The anchor is last.
+            mode("delete", mode=new_id, confirm=True)
+            made.pop(new_id)
+            mode("rename", mode=early, name=anchor_name.swapcase())
+            assert mode("delete", mode=anchor_name, confirm=True).get("deletedModeId") == taken, "delete must take the exact name"
+            made.pop(taken)
             refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": too_long})
             assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
             assert {str(m.get("id")) for m in listed()} == known | set(made), "a refused create must leave the modes as they were"
         finally:
             # A failed delete stops here with the anchor still in place, so the next run can finish the job.
             try:
-                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, taken, too_long})
+                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, anchor_name.swapcase(), early_name, new_name, taken, too_long})
             except Exception as exc:
                 print(f"    [WARN] numeric-name mode cleanup failed: {exc}")
 
@@ -13906,20 +15145,22 @@ def updated() {}
         # Coverage by portion:
         #   1 create WITH icon -> list read-back asserts name+icon round-trip + modeManager block shape
         #   2 rename (by name) WITH a new icon -> read-back asserts new name landed, old gone, icon changed
-        #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate)
-        #   4 currentMode read-back reflects the activate; restore original active mode
-        #   5 set_mode_manager applies manager + conditions in ONE call (both asserted)
-        #   6 delete WITH confirm -> asserts success + deletedModeId + the mode is gone
+        #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate); the rename sends no
+        #     icon and must keep the saved one
+        #   4 currentMode/currentModeId read-back reflects the activate; restore the original mode by numeric id
+        #   5 selects no manager and reads it back, then set_mode_manager applies manager + conditions in ONE call
+        #   6 delete WITH confirm -> asserts success + deletedModeId + the mode is gone; the conditions the hub
+        #     keeps for it can be sent back
         # Every server-app write goes through _mode_call: on an "excessive hub load" block it resets
         # the runtime statistics via the watchdog and retries once (the limiter contract the dispatch
         # tests use) -- coverage is unchanged, only a limited call is retried. The hub is sacrificial +
         # watchdog-recoverable; the runner's startup backup satisfies the delete confirm gate.
-        # NOTE: the argument and confirm refusals, the SDK fallback in hub_list_modes, a refused delete
+        # NOTE: the argument and confirm refusals, a failed read in hub_list_modes, a refused delete
         # and a lost reply are proven in ToolModeSpec, not here.
         mode_name = f"{PREFIX}Mode"
         renamed = f"{PREFIX}Mode2"
         renamed2 = f"{PREFIX}Mode3"
-        settable_managers = {"builtIn", "legacy", "app"}
+        settable_managers = {"builtIn", "legacy", "app", "none"}
 
         def _mode_call(name: str, args: dict, label: str) -> Any:
             try:
@@ -13934,9 +15175,14 @@ def updated() {}
 
         before = _mode_call("hub_list_modes", {}, "list modes (before)")
         original_mode = before.get("currentMode") if isinstance(before, dict) else None
+        original_mode_id = str(before.get("currentModeId")) if isinstance(before, dict) and before.get("currentModeId") is not None else None
         original_mgr = (before.get("modeManager") or {}).get("selected") if isinstance(before, dict) else None
+        # A mode that shares its name cannot be activated, so it could not be restored at the end.
+        assert original_mode_id and [m.get("name") for m in before.get("modes") or []].count(original_mode) == 1, \
+            f"the active mode could not be restored after this test: {before}"
         created_id = None
         mode_deleted = False
+        conds = None
         try:
             # PORTION 1 -- create WITH icon, then read it back (name + icon round-trip via /modes/json)
             print("    [MODE PORTION 1] create + icon round-trip read-back")
@@ -13952,12 +15198,12 @@ def updated() {}
             mm = listed.get("modeManager")
             assert isinstance(mm, dict), f"hub_list_modes missing the modeManager block: {sorted(listed.keys())}"
             assert mm.get("selected") in settable_managers, f"modeManager.selected not a valid manager: {mm}"
-            # easyConditions is a best-effort sub-read (libraries/mcp-system-lib.groovy omits the key
-            # if the separate /modes/easyModeManager/json GET throws), so only assert its SHAPE when
-            # present -- don't fail the whole lifecycle on a transient sub-read miss. The exact
-            # key-presence contract is pinned by ToolModeSpec, not this live test.
+            # easyConditions is a best-effort sub-read: a miss of the separate /modes/easyModeManager/json
+            # GET sets easyConditionsUnavailable to the reason instead, so don't fail the lifecycle on a transient miss.
             if "easyConditions" in mm:
                 assert isinstance(mm["easyConditions"], dict), f"easyConditions not an object: {mm}"
+            else:
+                assert mm.get("easyConditionsUnavailable"), f"easyConditions missing without a reason: {mm}"
 
             # PORTION 2 -- rename (by name) WITH a new icon, read back the new name + icon
             print("    [MODE PORTION 2] rename (by name) + icon read-back")
@@ -13973,7 +15219,15 @@ def updated() {}
             print("    [MODE PORTION 3] numeric-id resolution + case-insensitive activate")
             rn2 = _mode_call("hub_manage_mode", {"action": "rename", "mode": created_id, "name": renamed2}, "rename by numeric id")
             assert rn2.get("success") is True, f"rename by numeric id ({created_id}) failed: {rn2}"
-            assert renamed2 in _mode_names(), "rename-by-id did not persist"
+            after = _mode_call("hub_list_modes", {}, "list modes (after rename by id)").get("modes") or []
+            ren = next((m for m in after if m.get("name") == renamed2), None)
+            assert ren, f"rename-by-id did not persist: {after}"
+            assert ren.get("icon") == "fa-sun", f"a rename without an icon erased the saved one: {ren}"
+            rn3 = _mode_call("hub_manage_mode", {"action": "rename", "mode": created_id, "name": renamed2, "icon": ""}, "clear the icon")
+            assert rn3.get("success") is True, f"clearing the icon failed: {rn3}"
+            after = _mode_call("hub_list_modes", {}, "list modes (after clearing the icon)").get("modes") or []
+            ren = next((m for m in after if m.get("name") == renamed2), None)
+            assert ren and not ren.get("icon"), f"icon '' did not clear the saved one: {ren}"
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": created_id}, "activate by numeric id")
             assert act.get("success") is True and act.get("newMode") == renamed2, f"activate by numeric id failed: {act}"
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": renamed2.lower()}, "activate (case-insensitive)")
@@ -13981,21 +15235,55 @@ def updated() {}
 
             # PORTION 4 -- currentMode read-back reflects the activate; restore the original active mode
             print("    [MODE PORTION 4] currentMode read-back + restore")
-            deadline = time.monotonic() + 5.0
-            while True:
-                cur = _mode_call("hub_list_modes", {}, "list modes (current)").get("currentMode")
-                if cur == renamed2 or time.monotonic() > deadline:
-                    break
-                time.sleep(0.5)
+            cur_list = _mode_call("hub_list_modes", {}, "list modes (current)")
+            cur = cur_list.get("currentMode")
             assert cur == renamed2, f"currentMode did not reflect the activate (got {cur!r}, expected {renamed2!r})"
-            if original_mode:
-                _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode")
+            assert str(cur_list.get("currentModeId")) == created_id, f"currentModeId did not reflect the activate: {cur_list.get('currentModeId')!r}"
+            # restore by numeric id: the result is confirmed against the hub's active mode
+            back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode by id")
+            assert back.get("success") is True and back.get("newMode") == original_mode \
+                and str(back.get("modeId")) == original_mode_id and back.get("previousMode") == renamed2, \
+                f"activate by id did not restore the original mode: {back}"
 
             # PORTION 5 -- set_mode_manager: select manager AND set conditions in a SINGLE call
             print("    [MODE PORTION 5] set_mode_manager select + conditions (one call)")
             target_mgr = original_mgr if original_mgr in settable_managers else "builtIn"
+            conds = (_mode_call("hub_list_modes", {}, "read conditions").get("modeManager") or {}).get("easyConditions")
+            assert isinstance(conds, dict), f"the stored conditions could not be read, so they could not be restored: {conds!r}"
+            # The hub stores a condition it cannot use; the call names it, and not the one next to it, which got its trigger.
+            _mode_call("hub_set_mode_manager", {"manager": "builtIn"}, "select builtIn")
+            try:
+                unusable = _mode_call("hub_set_mode_manager", {"conditions": {**conds, created_id: [
+                    {"triggerType": "timeOfDay", "triggerCondition": None, "description": "BAT", "deviceIds": [], "timeOfDay": when}
+                    for when in ("0300", "03:00")]}}, "a time the hub cannot read")
+            except McpToolError as exc:
+                unusable = str(exc)
+            assert f"{created_id}[1] (timeOfDay)" in str(unusable) and f"{created_id}[0]" not in str(unusable), \
+                f"the condition the hub cannot use was not the one named: {unusable}"
+            off = _mode_call("hub_set_mode_manager", {"manager": "none"}, "select no Mode Manager")
+            assert off.get("success") is True and off.get("manager") == "none", f"selecting none failed: {off}"
+            off_block = _mode_call("hub_list_modes", {}, "read back none").get("modeManager") or {}
+            assert off_block.get("selected") == "none", f"the hub does not show none after selecting it: {off_block}"
+            # Conditions stored now do nothing until builtIn is selected, which sends and checks them again.
+            stored = _mode_call("hub_set_mode_manager", {"conditions": {**conds, created_id: [
+                {"triggerType": "timeOfDay", "triggerCondition": None, "description": "BAT", "deviceIds": [], "timeOfDay": "0300"},
+                {"triggerType": "switch", "triggerCondition": None, "description": "BAT", "deviceIds": [999999999],
+                 "switches": [999999999], "switchEvent": "Turns on"}]}}, "store conditions while no manager runs")
+            assert stored.get("success") is True and "is not selected" in (stored.get("note") or ""), f"storing under none: {stored}"
+            try:
+                resent = _mode_call("hub_set_mode_manager", {"manager": "builtIn"}, "select builtIn with stored conditions")
+            except McpToolError as exc:
+                resent = str(exc)
+            assert f"{created_id}[1] (switch, not on the hub: device 999999999)" in str(resent) and f"{created_id}[0]" not in str(resent), \
+                f"selecting builtIn did not send and check the stored conditions: {resent}"
+            # The hub's own answer; nothing is written.
+            try:
+                refused = _mode_call("hub_set_mode_manager", {"manager": "BAT bogus"}, "refused call")
+            except McpToolError as exc:
+                refused = str(exc)
+            assert "Invalid mode manager" in str(refused), f"hub_set_mode_manager with an unknown manager: {refused}"
             both = _mode_call("hub_set_mode_manager",
-                              {"manager": target_mgr, "conditions": mm.get("easyConditions") or {}},
+                              {"manager": target_mgr, "conditions": {**conds, created_id: []}},
                               "set manager + conditions")
             assert both.get("success") is True, f"combined set_mode_manager failed: {both}"
             assert both.get("manager") == target_mgr, f"manager echo wrong: {both}"
@@ -14007,21 +15295,30 @@ def updated() {}
             assert dl.get("success") is True, f"delete with confirm failed: {dl}"
             assert str(dl.get("deletedModeId")) == created_id, f"deletedModeId mismatch: {dl} (expected {created_id})"
             assert renamed2 not in _mode_names(), "mode still present after a confirmed delete"
-            created_id = None
-            mode_deleted = True  # everything is already back as it was: the finally has nothing to do
+            mode_deleted = True  # the finally has no BAT mode to sweep
+            # The hub keeps a deleted mode's conditions; the block it returns must still be writable whole.
+            kept = (_mode_call("hub_list_modes", {}, "read conditions after delete").get("modeManager") or {}).get("easyConditions")
+            assert isinstance(kept, dict) and created_id in kept, f"the hub no longer keeps a deleted mode's conditions: {kept}"
+            resent = _mode_call("hub_set_mode_manager", {"conditions": kept}, "send the stored conditions back whole")
+            assert resent.get("conditionsUpdated") is True, f"the hub's own conditions block was refused: {resent}"
         finally:
-            # restore the Mode Manager only when the original was a settable option
+            # The manager is restored only when the original was a settable option.
+            restore = {} if conds is None else {"conditions": conds}
             if original_mgr in settable_managers and not mode_deleted:
+                restore["manager"] = original_mgr
+            if restore:
                 try:
-                    _mode_call("hub_set_mode_manager", {"manager": original_mgr}, "restore manager")
+                    _mode_call("hub_set_mode_manager", restore, "restore manager + conditions")
                 except Exception as exc:
-                    print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' failed: {exc}")
-            # restore the original mode (the hub deletes a current mode too, and picks another by itself), then sweep any leftover BAT mode
-            if original_mode and not mode_deleted:
-                try:
-                    _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode (finally)")
-                except Exception as exc:
-                    print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {exc}")
+                    print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' and conditions failed: {exc}")
+            # Restore the original mode, also after the delete: the 0300 condition can have activated the BAT mode, and the
+            # hub deletes a current mode too and picks another by itself. Then sweep any leftover BAT mode.
+            try:
+                back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode (finally)")
+                if back.get("success") is not True:
+                    print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {back}")
+            except Exception as exc:
+                print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {exc}")
             for nm in (renamed2, renamed, mode_name) if not mode_deleted else ():
                 try:
                     dl = _mode_call("hub_manage_mode", {"action": "delete", "mode": nm, "confirm": True}, f"cleanup delete {nm}")
@@ -14063,9 +15360,41 @@ def updated() {}
         # #12/#13 -- platformUpdate + safeMode resolve from /hub2/hubData; the full alerts block stays out.
         assert "platformUpdate" in result, f"hub_get_info missing platformUpdate: {sorted(result)}"
         pu = result["platformUpdate"]
-        assert "currentVersion" in pu, f"platformUpdate missing currentVersion: {pu}"
-        # Firmware 2.5.2.129+ no longer reports a pending update in /hub2/hubData; available is then
-        # null with a note, never a guessed false.
+        assert "currentVersion" not in pu and result.get("firmwareVersion"), \
+            f"the running version is firmwareVersion, not repeated in platformUpdate: {pu}"
+        assert "installStatus" not in pu, f"installStatus is opt-in (includeUpdateStatus): {pu}"
+        # Hub Details settings hub_set_system_settings writes, and nothing of the details' PII.
+        for key in ("ttsVoice", "timeFormat", "dateFormat", "mdnsName"):
+            assert key in result, f"hub_get_info missing {key}: {sorted(result)}"
+        assert result["timeFormat"] in ("12", "24") and result["dateFormat"] in ("MDY", "DMY", "YMD"), \
+            f"unexpected time/date format: {result['timeFormat']!r} {result['dateFormat']!r}"
+        assert not {"users", "macAddress", "ttsVoices", "timeZones", "zigbeeChannel"} & set(result), \
+            f"hub_get_info passed on details it must not: {sorted(result)}"
+        # The MCP log count never waits on the history: null until hub_get_logs has loaded it.
+        self.client.call_tool("hub_get_logs", {"mode": "mcp", "limit": 1})
+        counted = self.client.call_tool("hub_get_info").get("mcpLogEntries")
+        assert isinstance(counted, int), f"mcpLogEntries must be a count once hub_get_logs has run: {counted!r}"
+        assert "mcpLogReadError" not in result, f"hub_get_info no longer reads the log history: {sorted(result)}"
+        with_status = self.client.call_tool("hub_get_info", {"includeUpdateStatus": True})
+        status = with_status["platformUpdate"].get("installStatus")
+        assert isinstance(status, dict) and status.get("status"), \
+            f"includeUpdateStatus must return the hub's install status: {status!r}"
+        if status["status"] in ("IDLE", "RUNNING_LATEST"):
+            check = with_status["platformUpdate"].get("updateCheck")
+            assert check == "unavailable" or (isinstance(check, dict) and check.get("status") and "accountEmails" not in check), \
+                f"an idle hub must give its update check, without the account emails: {check if isinstance(check, str) else sorted(check or [])}"
+            if check != "unavailable" and (check["status"] == "NO_UPDATE_AVAILABLE" or "upgrade" in check):
+                newer = check["status"] == "UPDATE_AVAILABLE" and str(check["upgrade"]).lower() == "true"
+                assert with_status["platformUpdate"].get("available") is newer, \
+                    f"available must agree with the hub's own update check: {with_status['platformUpdate']}"
+        try:
+            answered = self.client.call_tool("hub_get_info", {"includeUpdateStatus": "true"})
+        except McpToolError as exc:
+            assert "includeUpdateStatus must be true or false" in str(exc), f"unexpected refusal: {exc}"
+        else:
+            raise AssertionError(f"a text option must be refused, not left out: {sorted(answered)}")
+        # Firmware 2.5.2.129+ has no pending-update flag: available comes from the alert item or the
+        # platform's latest version, and is null with a note only when neither answers.
         assert isinstance(pu.get("available"), bool) or (pu.get("available") is None and pu.get("note")), \
             f"platformUpdate.available not resolved -- /hub2/hubData unreadable? {pu}"
         if pu["available"]:
@@ -14669,18 +15998,51 @@ def updated() {}
             raise AssertionError(
                 f"{label}: hub_update_hub_mesh({args}) must be rejected by validation, got: {detail}")
 
+    def _settings_refusal_variants(self, fmt: str, net: dict) -> None:
+        """More values hub_set_system_settings refuses. The access-limit, HTTPS and network cases send no confirm,
+        so a broken check still could not cut off the hub."""
+        cases: list[tuple[dict, str]] = [
+            ({"dismissAlert": {"key": "x", "versoin": "1"}}, "dismissAlert has unknown key(s) versoin"),
+            ({"zipCode": {"a": 1}, "latitude": 999}, "zipCode must be a string"),
+            ({"hubName": "   "}, "hubName must be a non-empty string"),
+            ({"accessLimit": {"mode": "subnets", "subnet": "10.0.0.0/8"}}, "accessLimit has unknown key(s) subnet"),
+            ({"accessLimit": {"mode": "unrestricted", "entries": ["192.0.2.1"]}}, "entries cannot be used with mode 'unrestricted'"),
+            ({"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0", "gateway": "192.0.2.1"}}, "requires nameserver"),
+            ({"uiSsl": "yes"}, "uiSsl must be true or false"),
+            ({"uiSsl": net["uiSslEnabled"]}, "confirm"),
+            ({"restartBonjour": "yes"}, "restartBonjour must be true or false"),
+            ({"timeFormat": "13"}, "timeFormat must be '12' or '24'"),
+            ({"dateFormat": "DDMM"}, "dateFormat must be 'MDY', 'DMY' or 'YMD'"),
+            ({"mdnsName": " "}, "mdnsName must be a non-empty string"),
+            ({"darkMode": "on"}, "darkMode must be true or false"),
+            ({"ttsVoice": "NoSuchVoice-e2e", "dateFormat": fmt}, "ttsVoice 'NoSuchVoice-e2e' is not one the hub offers"),
+            ({"network": {"ethernetAutoneg": True}}, "network.ethernetAutoneg must be a non-empty string"),
+            ({"network": {"nameserver": ["1.1.1.1"]}}, "network.nameserver must be a string"),
+            ({"network": {"nameserver": "1.1.1.1"}}, "confirm"),
+            ({"network": {"ipMode": "dhcp", "address": "192.0.2.1"}},
+             "network.address cannot be used with network.ipMode='dhcp'"),
+            ({"network": {"ipMode": "static", "address": "192.0.2.5", "netmask": "255.255.255.0",
+                          "gateway": "192.0.2.1", "nameserver": "192.0.2.1", "useDNSFallover": True}},
+             "network.useDNSFallover cannot be used with network.ipMode='static'"),
+            ({"network": {"ethernetAutoneg": "AUTONEG", "wifiSsid": ""}}, "network.wifiSsid must be a non-empty string"),
+            ({"network": {"ethernetAutoneg": "AUTONEG", "address": "192.0.2.1"}},
+             "network.address can only be set with network.ipMode='static'"),
+        ]
+        if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
+            cases.append(({"accessLimit": {"mode": "unrestricted"}}, "confirm"))
+        for args, expected in cases:
+            self._expect_tool_refusal("hub_set_system_settings", args, expected)
+
     @test("system_tools")
     def test_set_system_settings(self) -> None:
         # hub_set_system_settings writes hub-GLOBAL location/identity settings via a read-merge of
         # GET /hub/details/json -> POST /location/update. To keep the sacrificial e2e hub usable
-        # mid-suite this test NEVER changes timeZone (a tz change reboots the hub). It proves EVERY
-        # aspect of the tool:
-        #   1 ALL settable non-tz fields (temperatureScale, hubName, latitude, longitude, zipCode)
-        #     round-trip to their CURRENT values in ONE atomic no-op POST -> success + each in applied
-        #     (the read-merge preserves everything; nothing actually changes)
-        #   2 out-of-range latitude is rejected by validation (-32602) before any hub write
-        #   3 the timeZone leg's confirm gate REJECTS without confirm AND the hub's timeZone is
-        #     unchanged afterward (no reboot, nothing mutated)
+        # mid-suite this test NEVER changes timeZone (schedules on the hub follow it). Its steps:
+        #   1 every readable non-tz location field round-trips to its CURRENT value in one POST
+        #   2 date/time format and restartBonjour are changed, read back and restored; an mdnsName the hub
+        #     cleans up is reported; uiSsl and an absent access limit are set to what they already are
+        #   3 bad values are refused: one per check here, the other variants on the JVM lane
+        #   4 the timeZone leg's confirm gate refuses without confirm and the hub's timeZone is unchanged
         # Every write goes through _set_call so an "excessive hub load" limiter trip resets the runtime
         # statistics via the watchdog and retries once -- the same contract the mode-lifecycle test uses.
         def _set_call(args: dict, label: str) -> Any:
@@ -14691,14 +16053,12 @@ def updated() {}
                     return self.client.call_tool("hub_set_system_settings", args)
                 raise
 
-        # Read current settings to round-trip them (no-op writes -- nothing actually changes).
+        # The values to round-trip and restore.
         before = self.client.call_tool("hub_get_info")
         assert isinstance(before, dict), f"hub_get_info returned {type(before)}"
         cur_tz = before.get("timeZone")
 
         # 1 -- every readable settable non-tz field, set back to its CURRENT value in ONE atomic POST.
-        # (name/latitude/longitude/zipCode are PII -> present only when the Read master is ON, the
-        # default; include each only when readable so the test still works with Read OFF.)
         roundtrip: dict = {}
         if before.get("temperatureScale") in ("F", "C"):
             roundtrip["temperatureScale"] = before["temperatureScale"]
@@ -14710,13 +16070,66 @@ def updated() {}
             roundtrip["longitude"] = before["longitude"]
         if before.get("zipCode"):
             roundtrip["zipCode"] = before["zipCode"]
+        # The Hub Details settings hub_get_info reports.
+        for key in ("ttsVoice", "timeFormat", "dateFormat", "mdnsName"):
+            if before.get(key):
+                roundtrip[key] = before[key]
         if roundtrip:
             r1 = _set_call(roundtrip, "settings round-trip")
             assert isinstance(r1, dict) and r1.get("success") is True, f"settings round-trip failed: {r1}"
             for k in roundtrip:
                 assert k in (r1.get("applied") or []), f"applied did not include {k}: {r1}"
 
-        # 2 -- out-of-range latitude must be rejected by validation (-32602) before any hub write.
+        # 2 -- a change that reads back proves the hub took the field, which writing the current value cannot.
+        fmt = before.get("dateFormat")
+        clock = before.get("timeFormat")
+        assert fmt and clock, f"date and time format not readable, so they could not be restored: {fmt!r}, {clock!r}"
+        other = {"dateFormat": "DMY" if fmt != "DMY" else "YMD", "timeFormat": "24" if clock == "12" else "12"}
+        try:
+            changed = _set_call(other, "date and time format change")
+            assert changed.get("success") is True, f"date and time format change failed: {changed}"
+            got = self.client.call_tool("hub_get_info")
+            assert {k: got.get(k) for k in other} == other, f"formats did not read back {other}: {got.get('dateFormat')}, {got.get('timeFormat')}"
+        finally:
+            restored = _set_call({"dateFormat": fmt, "timeFormat": clock}, "date and time format restore")
+        assert restored.get("success") is True, f"formats not restored: {restored}"
+
+        # The hub drops the '!' from a LAN name, so this stores the current name; the result must say so.
+        if before.get("mdnsName"):
+            try:
+                cleaned = _set_call({"mdnsName": before["mdnsName"] + "!"}, "mdnsName the hub cleans up")
+            finally:
+                if self.client.call_tool("hub_get_info").get("mdnsName") != before["mdnsName"]:
+                    _set_call({"mdnsName": before["mdnsName"]}, "mdnsName restore")
+            assert cleaned.get("success") is True and f"stored mdnsName as '{before['mdnsName']}'" in cleaned.get("note", ""), \
+                f"the result must name the LAN name the hub stored: {cleaned}"
+
+        # restartBonjour flipped and put back; uiSsl and an absent access limit set to what they already are.
+        net = self.client.call_tool("hub_get_info", {"includeNetwork": True}).get("network") or {}
+        bonjour = net.get("restartBonjourOnSchedule")
+        if isinstance(bonjour, bool):
+            try:
+                rb = _set_call({"restartBonjour": not bonjour}, "restartBonjour flip")
+                assert rb.get("success") is True and rb.get("applied") == ["restartBonjour"], f"restartBonjour failed: {rb}"
+                after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+                assert after.get("restartBonjourOnSchedule") is (not bonjour), \
+                    f"restartBonjour did not read back {not bonjour}: {after.get('restartBonjourOnSchedule')!r}"
+            finally:
+                _set_call({"restartBonjour": bonjour}, "restartBonjour restore")
+            after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+            assert after.get("restartBonjourOnSchedule") is bonjour, f"restartBonjour not restored: {after}"
+        if (net.get("accessLimit") or {}).get("mode") == "unrestricted":
+            opened = _set_call({"accessLimit": {"mode": "unrestricted"}, "confirm": True}, "accessLimit unrestricted")
+            assert opened.get("success") is True and opened.get("applied") == ["accessLimit"], f"accessLimit failed: {opened}"
+            after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+            assert after["accessLimit"]["mode"] == "unrestricted", f"accessLimit did not stay unrestricted: {after['accessLimit']}"
+        ssl = net.get("uiSslEnabled")
+        assert isinstance(ssl, bool), f"uiSslEnabled not read: {ssl!r}"
+        same = _set_call({"uiSsl": ssl, "confirm": True}, "uiSsl already set")
+        assert same.get("success") is True and same.get("alreadySet") == ["uiSsl"] and same.get("applied") == [], \
+            f"uiSsl in its current state must send nothing: {same}"
+
+        # 3 -- out-of-range latitude must be rejected by validation (an isError result) before any hub write.
         rejected_lat = False
         lat_detail = None
         try:
@@ -14730,8 +16143,49 @@ def updated() {}
         assert rejected_lat, f"out-of-range latitude (999) must be rejected by validation, got: {lat_detail}"
         # dismissAlert without a key is refused before anything reaches /hub/dismissAlert.
         self._expect_tool_refusal("hub_set_system_settings", {"dismissAlert": {"version": "1"}}, "dismissAlert must be {key")
+        # The hub itself refuses a malformed entry and keeps the limit it had.
+        self._expect_tool_refusal("hub_set_system_settings",
+                                  {"accessLimit": {"mode": "addresses", "entries": ["banana"]}, "confirm": True},
+                                  "Invalid IPv4 address: banana")
+        # So does a bad Ethernet mode, which the hub answers with HTTP 200 and the modes it takes.
+        self._expect_tool_refusal("hub_set_system_settings", {"network": {"ethernetAutoneg": "e2e-no-such-mode"}, "confirm": True},
+                                  "valid modes are")
+        # A DNS-only save flips the fallback and nothing else about the network; the hub refuses a bad address.
+        # A hub with neither a saved nor a router DNS server refuses fallback off, so save one first where none is.
+        dns_keys = ("ipMode", "dhcpNameServers", "staticNameServers", "useDNSFallover", "ethernetAutoneg")
+        dns_before = {k: net.get(k) for k in dns_keys}
+        fallback = net["useDNSFallover"]
+        servers_key = f"{net['ipMode']}NameServers"
+        dns_restore = {"useDNSFallover": fallback, "nameserver": ", ".join(net[servers_key])}
+        expected = {**dns_before, "useDNSFallover": not fallback}
+        try:
+            if not net[servers_key]:
+                _set_call({"network": {"nameserver": "1.1.1.1"}, "confirm": True}, "DNS server save")
+                expected[servers_key] = ["1.1.1.1"]
+            saved = _set_call({"network": {"useDNSFallover": not fallback}, "confirm": True}, "DNS fallback flip")
+            assert saved.get("success") is True and saved.get("applied") == ["network.dns"], f"DNS save failed: {saved}"
+            assert ("undoing it then takes LAN access" in saved["note"]) is (self._client_source() == "cloud"), f"cloud warning wrong for this connection: {saved}"
+            after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+            assert {k: after.get(k) for k in dns_keys} == expected, f"DNS save read back wrong: {after}"
+            self._expect_tool_refusal("hub_set_system_settings", {"network": {"nameserver": "banana"}, "confirm": True},
+                                      "Enter valid DNS server addresses")
+        finally:
+            _set_call({"network": dns_restore, "confirm": True}, "DNS restore")
+        after = self.client.call_tool("hub_get_info", {"includeNetwork": True})["network"]
+        assert {k: after.get(k) for k in dns_keys} == dns_before, f"DNS settings not restored: {after}"
+        if ephemeral_lane():
+            self._settings_refusal_variants(fmt, net)
+        # A value checked against the hub's own list. It carries confirm, so it is the list check that refuses.
+        try:
+            self._expect_tool_refusal("hub_set_system_settings", {"timeZone": "Mars/Olympus", "confirm": True},
+                                      "timeZone 'Mars/Olympus' is not one the hub offers")
+        except Exception:
+            # The hub saves an unknown zone as GMT, so a broken list check would leave it there.
+            if cur_tz:
+                _set_call({"timeZone": cur_tz, "confirm": True}, "timeZone restore")
+            raise
 
-        # 3 -- the timeZone confirm gate: a tz change WITHOUT confirm must be refused (no reboot). The
+        # 4 -- the timeZone confirm gate: a tz change WITHOUT confirm must be refused. The
         # refusal surfaces as a raised McpError/-32602 ("confirm"/"backup"/"safety check"), OR an
         # isError result raised as McpToolError -- accept either. The tz value passed equals the CURRENT
         # tz so that even if the gate were (wrongly) bypassed, nothing would actually change.
@@ -14875,13 +16329,13 @@ def updated() {}
                 f"healthAlerts.items must mirror the alert items: {redact_hub_payload(ha.get('items'), 'healthAlerts')}"
             assert all(isinstance(i.get("dismissible"), bool) for i in ha.get("items") or []), \
                 f"alert items must carry a dismissible flag: {redact_hub_payload(ha.get('items'), 'healthAlerts')}"
-        # includeSubscriptions (same opt-in call): the four subscriptions, or an explicit error on old firmware.
+        # includeSubscriptions (same opt-in call): every service the hub lists, or an explicit error on old firmware.
         subs = info.get("subscriptions") or {}
         assert "error" in subs or "hubProtect" in subs, f"subscriptions block has neither data nor an error: {subs}"
         if self._hub_fw_at_least("2.5.2"):
             assert "hubProtect" in subs, f"subscriptions unreadable on 2.5.2+: {subs}"
         if "hubProtect" in subs:
-            assert all(isinstance(subs[k].get("active"), bool) for k in ("hubProtect", "remoteAdmin", "cloudBackup", "fullLocalBackup") if k in subs), \
+            assert all(isinstance(subs[k].get("active"), bool) for k in subs if isinstance(subs[k], dict)), \
                 f"subscription entries must carry active: {subs}"
 
     @test("system_tools")
@@ -14932,16 +16386,30 @@ def updated() {}
                 )
 
     @test("system_tools")
-    def test_hub_update_firmware_status_only(self) -> None:
-        # hub_update_firmware(statusOnly) polls install progress WITHOUT applying anything — safe on
-        # the e2e hub (it never triggers a real firmware install/reboot). status is IDLE when idle.
-        res = self.client.call_tool("hub_update_firmware", {"statusOnly": True})
-        assert res.get("success") is True, f"statusOnly poll failed: {res}"
-        assert res.get("statusOnly") is True, f"not flagged statusOnly: {res}"
+    def test_hub_update_firmware_refusals(self) -> None:
+        # The install progress read moved to hub_get_info(includeUpdateStatus=true); statusOnly is gone.
+        self._expect_tool_refusal("hub_update_firmware", {"statusOnly": True}, "statusOnly")
+        if ephemeral_lane():
+            self._expect_tool_refusal("hub_update_firmware", {"confirm": "yes"}, "confirm must be true or false")
+            self._expect_tool_refusal("hub_update_firmware", {"version": " ", "confirm": False},
+                                      "version must be a firmware version string")
+        # A version no pending update can carry: refused with nothing sent whatever the hub's state
+        # (install running, low disk space, nothing pending, a downgrade offered, or a different pending version),
+        # so this never installs firmware on the e2e hub.
+        try:
+            result = self.client.call_tool("hub_update_firmware", {"confirm": True, "version": "0.0.0.0"})
+        except McpToolError as exc:
+            text = str(exc)
+            assert "SAFETY CHECK" not in text, f"the e2e hub has no recent backup, so the refusal was not reached: {text}"
+            assert any(s in text for s in ("firmware update is already in progress", "cannot install an update now", "No firmware update is pending", "gave no usable answer",
+                                           "not newer than the running firmware", "not the requested 0.0.0.0")), \
+                f"hub_update_firmware refused for an unexpected reason: {text}"
+        else:
+            raise AssertionError(f"hub_update_firmware must refuse version 0.0.0.0, got: {str(result)[:400]}")
 
     @test("system_tools")
     def test_hub_update_firmware_requires_confirm(self) -> None:
-        # Applying (no statusOnly) without confirm MUST be refused by the destructive gate, so the
+        # Applying without confirm MUST be refused by the destructive gate, so the
         # e2e hub is never actually firmware-updated by the test.
         refused = False
         detail = None
@@ -15232,12 +16700,13 @@ def updated() {}
         """Location and hub events are their own Logs page tabs, with the hub's field names, read
         together in one call; null fields are left out of rows and named in nullFields. A row's own time
         works as a since bookmark there and in past logs."""
+        # Few rows: setting a variable logs its value, and the long ones the variable tests set take 11 KB a row.
         both = self.client.call_tool("hub_read_diagnostics", {
-            "tool": "hub_get_logs", "args": {"mode": ["locationEvents", "hubEvents"], "since": "7d", "limit": 50}})
+            "tool": "hub_get_logs", "args": {"mode": ["locationEvents", "hubEvents"], "since": "7d", "limit": 5}})
         assert set(both.get("modes") or {}) == {"locationEvents", "hubEvents"} and "failedModes" not in both, both
         for mode, result in both["modes"].items():
             assert isinstance(result, dict) and isinstance(result.get("entries"), list), f"{mode}: {result}"
-            assert result["count"] == len(result["entries"]) <= 50, f"{mode}: {result}"
+            assert result["count"] == len(result["entries"]) <= 5, f"{mode}: {result}"
             nulls = set(result.get("nullFields") or [])
             assert all(any(name not in row for row in result["entries"]) for name in nulls), \
                 f"{mode}: every field in nullFields is missing from some row: {result}"
@@ -16370,7 +17839,17 @@ def updated() {}
             return probe.raw_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).status_code
 
         label = f"{PREFIX}Client"
-        stale = [c["clientId"] for c in manage({"action": "list"}).get("clients", []) if c.get("label") == label]
+        listed_before = manage({"action": "list"}).get("clients", [])
+        # A key clientToken does not take is refused by name, and nothing changes.
+        try:
+            refused = manage({"action": "list", "clientID": "1"})
+        except McpError as exc:
+            assert "Unknown clientToken keys: [clientID]. Allowed: action, clientId, label, access. Nothing was changed." in str(exc), \
+                f"wrong refusal for an unknown clientToken key: {exc}"
+        else:
+            raise AssertionError(f"an unknown clientToken key was accepted: {refused}")
+        assert manage({"action": "list"}).get("clients", []) == listed_before, "a refused clientToken call changed the clients"
+        stale = [c["clientId"] for c in listed_before if c.get("label") == label]
         for client_id in stale:
             manage({"action": "revoke", "clientId": client_id})
         created = manage({"action": "create", "label": label, "access": {"tools": ["hub_list_modes"]}})
@@ -16398,6 +17877,42 @@ def updated() {}
                 assert "operation" in reference and "create" in reference, f"the read-only guide lacks hub_set_native_app's reference: {reference[:300]}"
             finally:
                 manage({"action": "revoke", "clientId": readonly["clientId"]})
+            # set_type swaps the code an app runs, so a client granted the tool is still refused. Without confirm, so a
+            # broken refusal changes nothing.
+            writer = manage({"action": "create", "label": label + "_wr", "access": {"tools": ["hub_set_native_app"]}})
+            assert writer.get("success") is True, writer.get("error")
+            _ephemeral_literals.add(writer["token"])
+            try:
+                wr = HubitatMcpClient(self.client.hub_url, self.client.app_id, writer["token"])
+                wr.session.trust_env = False
+                try:
+                    allowed = wr.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app",
+                                                                                "args": {"operation": "set_type", "appId": 999999999, "args": {"appTypeId": 1}}})
+                except McpToolError as exc:
+                    assert "needs the main access token" in str(exc), str(exc)
+                else:
+                    raise AssertionError(f"set_type was not refused for a client token: {allowed}")
+                # Turning a room's lighting off deletes its app, which this client may not do.
+                room_id = int(self.client.call_tool("hub_manage_rooms", {"tool": "hub_create_room", "args": {"name": label + "_room", "confirm": True}})["room"]["id"])
+                try:
+                    room_app = self._native_app("config", {"roomId": room_id, "config": {"enabled": True}})["appId"]
+                    try:
+                        allowed = wr.call_tool("hub_manage_native_rules_and_apps", {"tool": "hub_set_native_app", "args": {
+                            "operation": "config", "args": {"roomId": room_id, "config": {"enabled": False}}, "confirm": True}})
+                    except McpToolError as exc:
+                        assert "needs hub_delete_native_app" in str(exc), str(exc)
+                    else:
+                        raise AssertionError(f"a client without hub_delete_native_app turned the room off: {allowed}")
+                    assert self._app_still_present(room_app), f"the refused call deleted app {room_app}"
+                finally:
+                    with self._teardown_step(f"turning off Room Occupancy Lighting of room {room_id}"):
+                        off = self._native_app("config", {"roomId": room_id, "config": {"enabled": False}}, tolerant=True)
+                        if off.get("success") is not True:
+                            print(f"  [WARN] Room Occupancy Lighting of room {room_id} was not turned off: {off}")
+                    with self._teardown_step(f"deleting room {room_id}"):
+                        self.client.call_tool("hub_manage_rooms", {"tool": "hub_delete_room", "args": {"roomId": str(room_id), "confirm": True}})
+            finally:
+                manage({"action": "revoke", "clientId": writer["clientId"]})
             # A client token always reads credentials and access tokens redacted, so includeStatus says so
             # instead of pointing it at the MCP app's settings.
             other = next((r for r in self._installed_app_rows() if str(r.get("id")) != str(self.client.app_id)), None)
@@ -16538,18 +18053,44 @@ def updated() {}
             assert result.get("success") is True, f"flip to {value} did not succeed: {result}"
             assert result.get("updated") == {"debugLogging": value}, f"updated field mismatch for {value}: {result}"
             assert "Updated 1 setting" in (result.get("message") or ""), f"message missing 'Updated 1 setting': {result}"
-        # With traffic logging on, an argument with a line break makes a request row of two lines. The hub
+        # With it on, the hub log gets each request. A password argument must not go with it. An unknown tool changes
+        # nothing, and its unique name finds this request's own line.
+        stamp = str(int(time.time()))
+        marker, canary = f"hub_e2e_log_{stamp}x", f"e2eCanary{stamp}"
+        try:
+            refused = self.client.call_tool(marker, {"wifiPassword": canary})
+        except McpError as exc:
+            assert "Unknown tool" in str(exc), f"{marker} was refused for another reason: {exc}"
+        else:
+            raise AssertionError(f"an unknown tool must be refused, got: {refused}")
+        rows: list = []
+        for _ in range(5):
+            # The search is logged too: [x] keeps it from matching itself.
+            page = self.client.call_tool("hub_read_diagnostics", {"tool": "hub_get_logs", "args": {
+                "mode": "past", "pattern": f"MCP Request.*hub_e2e_log_{stamp}[x]", "since": "5m", "fresh": True, "limit": 20}})
+            rows = page.get("entries") or []
+            if rows:
+                break
+            time.sleep(2.0)
+        assert rows, "the refused call was not logged"
+        logged = json.dumps(rows)
+        assert canary not in logged, "a password argument reached the hub log unmasked"
+        assert "<redacted>" in logged, f"the logged request must show the password as masked: {logged[:400]}"
+        # A notification's method is logged as sent, so one with a line break makes a row of two lines. The hub
         # sends each line as its own row; the second carries no time and must come back inside the first.
         first, second = (f"E2E{time.time_ns()}{part}" for part in ("first", "second"))
-        self.client.call_tool("hub_read_diagnostics", {
-            "tool": "hub_get_logs", "args": {"mode": "mcp", "pattern": f"{first}\n{second}", "limit": 1}})
-        rows: list = []
+        sent = self.client.raw_request(
+            {"jsonrpc": "2.0", "method": f"notifications/{first}\n{second}"},
+            headers={"MCP-Protocol-Version": MODERN_PROTOCOL_VERSION, "Mcp-Method": "notifications/cancelled"})
+        assert sent.status_code == 202, f"the notification was not accepted: {sent.status_code} {sent.text[:200]!r}"
+        rows = []
         deadline = time.monotonic() + 45
         while not rows and time.monotonic() < deadline:
             page = self.client.call_tool("hub_read_diagnostics", {
                 "tool": "hub_get_logs", "args": {"mode": "past", "pattern": second, "fresh": True, "limit": 20}})
-            # The polls log requests of their own that name only the second line's text.
-            rows = [r for r in page.get("entries") or [] if first in str(r.get("message"))]
+            # The requests logged beside it, as JSON on one line, hold the same text.
+            rows = [r for r in page.get("entries") or []
+                    if "MCP Notification" in str(r.get("message")) and first in str(r.get("message"))]
             if not rows:
                 time.sleep(3)
         assert any(f"{first}\n{second}" in r["message"] and r.get("time")
@@ -16639,6 +18180,8 @@ def updated() {}
         recompiles the running server mid-call (issue #237), which is exactly what the watchdog exists
         to drive; only the no-write dryRun is safe to exercise here.
         """
+        # dryRun sent as text is refused; confirm is left out so this call can never start a deploy.
+        self._expect_tool_refusal("hub_update_package", {"ref": "main", "dryRun": "true"}, "dryRun must be true or false")
         result = self.client.call_tool("hub_update_package", {"ref": "main", "dryRun": True})
         assert result.get("success") is True, f"dry-run did not succeed: {result}"
         assert result.get("dryRun") is True, f"dryRun flag not echoed: {result}"
@@ -17040,6 +18583,16 @@ def updated() {}
 
         all_devices = _all_devices()
         original = _authorized_ids(all_devices)
+        # A key the scope object does not take is refused by name, and nothing changes.
+        try:
+            refused = self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings", "args": {
+                "settings": {"selectedDevices": {"action": "add", "mode": "remove", "ids": []}}, "confirm": True}})
+        except McpError as exc:
+            assert "Unknown selectedDevices keys: [action]. Allowed: mode, ids, allowEmpty. Nothing was changed." in str(exc), \
+                f"wrong refusal for an unknown selectedDevices key: {exc}"
+        else:
+            raise AssertionError(f"an unknown selectedDevices key was accepted: {refused}")
+        assert _authorized_ids() == original, "a refused selectedDevices write changed the scope"
         # Pick a device that is NOT currently authorized so add+remove nets to no change. Permanent
         # fixtures are unauthorized by construction -- exclude them so this never mutates one.
         _perm_labels = {lbl for lbl, _ in self.PERM_FIXTURES.values()}
@@ -17054,6 +18607,7 @@ def updated() {}
 
         added_ok = False
         was_empty = False
+        selected: list[str] = []
         try:
             add = _scope("add", [unauth])
             assert add.get("success") is True, f"add did not succeed: {add}"
@@ -17075,9 +18629,58 @@ def updated() {}
                 assert rem.get("success") is True, f"remove (restore) did not succeed: {rem}"
                 scope = rem.get("selectedDevices") or {}
                 assert unauth in (scope.get("removed") or []), f"removed list missing the id: {rem}"
+                # The stored selected set, saved before the checks below clear it.
+                selected = [str(i) for i in scope.get("authorizedDeviceIds") or []]
 
         # Net no-op: the authorized set matches what it was before the test.
         assert _authorized_ids() == original, "device-access scope was not restored to its original set"
+
+        # A scope that already reads as empty, as one holding only deleted devices does, is written
+        # empty without allowEmpty: there is nothing left to lose. The original selected set is restored.
+        try:
+            cleared = _scope("replace", [], allow_empty=True)
+            assert cleared.get("success") is True, f"clearing the scope did not succeed: {cleared}"
+            again = _scope("remove", [unauth])
+            assert again.get("success") is True and (again.get("selectedDevices") or {}).get("authorizedDeviceIds") == [], \
+                f"an already-empty scope should be written empty without allowEmpty: {again}"
+        finally:
+            if selected:
+                back = _scope("replace", selected)
+                assert back.get("success") is True, f"restoring the selected set did not succeed: {back}"
+        assert _authorized_ids() == original, "device-access scope was not restored after the empty-scope check"
+
+        # A deleted device stays in the stored input, where the Troubleshooting Center lists it as a
+        # missing selection; the next scope write drops it. The created device joins the selection, and
+        # the rewrite puts back the selected set saved above.
+        def _missing_ids() -> set[str]:
+            tc = self._call_health_probe({"includeTroubleshooting": True}).get("troubleshootingCenter") or {}
+            return {m.split("(device #", 1)[1].split(")", 1)[0]
+                    for f in tc.get("appFindings") or [] if f.get("findingType") == "missingDevices"
+                    for m in (str(x.get("value")) for x in f.get("metrics") or []) if "(device #" in m}
+        type_id = str(next(d for d in self._driver_catalog("all", "virtual switch")
+                           if d.get("name") == "Virtual Switch" and d.get("bucket") != "user").get("id"))
+        rewritten = False
+        try:
+            made = self.client.call_tool("hub_manage_devices", {
+                "tool": "hub_create_device", "args": {"deviceTypeId": type_id, "label": f"{PREFIX}ScopeMissing", "confirm": True}})
+            doomed = str(made.get("deviceId") or "")
+            assert made.get("success") is True and doomed, f"creating the device to delete failed: {made}"
+            gone = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": doomed, "confirm": True, "acknowledgeAppsUsing": True}})
+            assert gone.get("success") is True, f"deleting the created device failed: {gone}"
+            assert doomed in _missing_ids(), f"the hub did not keep deleted device {doomed} as a missing selection"
+            rewrite = _scope("replace", selected, allow_empty=not selected)
+            rewritten = rewrite.get("success") is True
+            assert rewrite.get("success") is True, f"rewriting the scope did not succeed: {rewrite}"
+            missing_rows = (rewrite.get("selectedDevices") or {}).get("removedMissing") or []
+            assert {"id": doomed, "name": f"{PREFIX}ScopeMissing"} in missing_rows, \
+                f"the rewrite did not list deleted device {doomed} by id and name in removedMissing: {rewrite}"
+        finally:
+            # The created device joins the selection, so a failed check above must not leave it there.
+            if not rewritten:
+                _scope("replace", selected, allow_empty=not selected)
+        assert doomed not in _missing_ids(), f"a scope write left deleted device {doomed} in the stored input"
+        assert _authorized_ids() == original, "device-access scope changed after the missing-device rewrite"
 
     @test("developer_mode")
     def test_bypass_device_allowlist_reaches_unlisted_device(self) -> None:
@@ -17325,6 +18928,15 @@ def updated() {}
         evs = self.client.call_tool("hub_list_device_events", {"deviceId": unauth, "limit": 5})
         assert isinstance(evs, dict) and isinstance(evs.get("events"), list) and "count" in evs, \
             f"bypass events did not return the expected shape: {evs}"
+        # The causes come from the hub's activity feed, which must be readable.
+        assert "provenanceError" not in evs, f"the activity feed could not be read: {evs.get('provenanceError')}"
+        # A device the hub does not have: each read passes the hub's own reason through.
+        for tool, args in (("hub_get_device", {}), ("hub_list_device_events", {"cursor": ""}), ("hub_list_device_events", {"hoursBack": 1})):
+            try:
+                gone = str(self.client.call_tool(tool, {"deviceId": "99999999", **args}))
+            except McpToolError as exc:
+                gone = str(exc)
+            assert "Device 99999999: This device could not be found" in gone, f"{tool}{args} hid the hub's answer: {gone[:400]}"
         details = self.client.call_tool("hub_get_device", {
             "deviceId": unauth, "mode": "details", "sections": ["relationships"],
         })
@@ -17485,8 +19097,8 @@ def updated() {}
         self._set_bps(enableMandatoryBPS=True)
         try:
             # 1. WRITE WITHOUT KEY -> blocked with a guide pointer; the key is NOT leaked.
-            # hub_create_variable has no dedicated section, so best_practice_reference's key unlocks it.
-            key = self._read_bps_key()
+            # hub_create_variable's guide heading sits under the variables section, whose key unlocks it.
+            key = self._read_bps_key("variables")
             try:
                 self.client.call_tool("hub_manage_variables", {
                     "tool": "hub_create_variable",
@@ -17494,7 +19106,7 @@ def updated() {}
                 raise AssertionError("gate ON but a write WITHOUT the key was not blocked")
             except McpError as e:
                 msg = str(e)
-                assert "section='best_practice_reference'" in msg, f"block message missing the guide pointer: {msg}"
+                assert "section='variables'" in msg, f"block message missing the guide pointer: {msg}"
                 assert "bestPracticeKey" in msg, f"block message missing the param name: {msg}"
                 assert self._BPS_KEY_PREFIX not in msg, f"block message LEAKED an acknowledgment key: {msg}"
             # 2. WRITE WITH KEY -> succeeds (a real mutation past the gate).
@@ -17523,6 +19135,17 @@ def updated() {}
             res = self.client.call_tool("hub_create_backup",
                                         {"confirm": True, "mock": True, "args": {"bestPracticeKey": backup_key}})
             assert res.get("success") is True, f"key inside args did not pass the gate: {res}"
+            # 4. The mode and HSM tools take the key of their own section. The unknown command is
+            # refused by the tool itself, so nothing is sent to HSM on any hub.
+            bogus_hsm = {"armCommand": "bogus"}
+            for offered, expected in (({}, "section='hub_admin_write_modes'"),
+                                      ({"bestPracticeKey": self._read_bps_key("hub_admin_write_modes")}, "disarmAll")):
+                try:
+                    self.client.call_tool("hub_set_hsm", {**bogus_hsm, **offered})
+                except McpError as e:
+                    assert expected in str(e), f"hub_set_hsm: expected {expected!r} in: {e}"
+                else:
+                    raise AssertionError("hub_set_hsm accepted an unknown command")
         finally:
             self._set_bps(enableMandatoryBPS=False)
 
@@ -17651,16 +19274,15 @@ def updated() {}
 
     @test("best_practice_gating")
     def test_reactive_bps_gateway_returned_map_carries_bpwarning_field(self) -> None:
-        """Gateway-routed RETURNED-[success:false] path: hub_set_app_disabled via its gateway with a
-        numeric-but-nonexistent appId RETURNS a success:false Map (no throw; isError on the envelope);
-        the bpWarning FIELD rides the result and names the sub-tool's own sub-section
-        (builtin_app_tools_rules). Proves the returned-Map path."""
+        """Gateway-routed RETURNED-[success:false] path: hub_delete_item via its gateway on an app code id the hub does
+        not have RETURNS a success:false Map (no throw; isError on the envelope) that names no guide section itself, so
+        the bpWarning FIELD rides the result and names the sub-tool's own section. Proves the returned-Map path."""
         self._set_bps(enableMandatoryBPS=False)
-        res = self.client.call_tool_failure("hub_manage_native_rules_and_apps", {
-            "tool": "hub_set_app_disabled", "args": {"appId": "999999999", "disabled": True}})
+        res = self.client.call_tool_failure("hub_manage_code", {
+            "tool": "hub_delete_item", "args": {"type": "app", "itemId": "2147483000", "confirm": True}})
         assert "bpWarning" in res, f"returned-error result missing the bpWarning field: {res}"
-        assert 'section="builtin_app_tools_rules"' in res["bpWarning"], f"bpWarning wrong section: {res.get('bpWarning')}"
-        assert "hub_set_app_disabled" in res["bpWarning"], f"bpWarning should name the sub-tool: {res.get('bpWarning')}"
+        assert 'section="hub_admin_write_destructive"' in res["bpWarning"], f"bpWarning wrong section: {res.get('bpWarning')}"
+        assert "hub_delete_item" in res["bpWarning"], f"bpWarning should name the sub-tool: {res.get('bpWarning')}"
 
     def _bps_fixture_cleanup(self, app_id) -> None:
         """finally-block cleanup for the gate tests: gate OFF first, then the fixture. A cleanup
@@ -17711,7 +19333,7 @@ def updated() {}
     @test("best_practice_gating")
     def test_guide_full_call_pages_instead_of_hitting_the_size_guard(self) -> None:
         """Issue #392: the documented no-section call used to return the responseTooLarge
-        envelope and nothing else -- ~188 KB of guide against the then 120 KB cap. It now pages."""
+        envelope and nothing else. It now pages."""
         first = self.client.call_tool("hub_get_tool_guide", {})
         assert isinstance(first, dict), f"unexpected shape: {first!r}"
         assert not first.get("responseTooLarge"), f"full-guide call still trips the size guard: {first!r}"
@@ -17725,6 +19347,20 @@ def updated() {}
         assert "set_rule_reference" in (first.get("availableSections") or [])
         sub_map = first.get("availableSubSections") or {}
         assert "builtin_app_tools_rules" in (sub_map.get("builtin_app_tools") or [])
+        # An unknown key is refused and the refusal lists both levels.
+        try:
+            self.client.call_tool("hub_get_tool_guide", {"section": "no_such_section"})
+            raise AssertionError("an unknown guide section should be refused")
+        except McpToolError as e:
+            assert "Unknown section: no_such_section" in str(e) and "builtin_app_tools_rules" in str(e), \
+                f"the refusal did not name the key and list the sub-sections: {e}"
+        self._expect_tool_refusal("hub_get_tool_guide", {"section": 5}, "section must be a string")
+        assert "hub_admin_settings" in (first.get("availableSections") or [])
+        settings = self.client.call_tool("hub_get_tool_guide", {"section": "hub_admin_settings"})
+        text = settings.get("content", "")
+        assert "### hub_get_info" in text and "### hub_set_system_settings" in text, text[:200]
+        admin = self.client.call_tool("hub_get_tool_guide", {"section": "hub_admin_write"}).get("content", "")
+        assert "### hub_get_info" not in admin and "### hub_set_system_settings" not in admin
 
         cursor = first.get("nextCursor")
         assert cursor, f"guide is larger than one page but no nextCursor was returned: {first.keys()}"
@@ -17746,6 +19382,14 @@ def updated() {}
             assert hit, f"eventsBetween not among the API-docs matches: {(found.get('matches') or [])[:5]}"
             page = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": hit["pageId"]})
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
+            # Class properties are searched and returned, and a page names the pages it inherits from.
+            prop = self.client.call_tool("hub_get_tool_guide", {"platformApiSearch": "dashboardDeviceCount"})
+            assert any(m.get("kind") == "property" and m.get("type") for m in prop.get("matches") or []), \
+                f"no property match with a type: {(prop.get('matches') or [])[:3]}"
+            app = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": "installed-app"})
+            assert app.get("totalProperties", 0) > 0 and app.get("properties"), f"installed-app lost its properties: {str(app)[:300]}"
+            utils = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": "app-utilities"})
+            assert utils.get("extendsPageIds"), f"app-utilities lost its extendsPageIds: {str(utils)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
 
     # -----------------------------------------------------------------------
@@ -19888,11 +21532,12 @@ def main() -> None:
     print("LAN time budget: lanBudgetMs=6000 for the suite (matches the cloud relay's)\n")
 
     # Credential masking ON (its default) for the run, so a run that stopped inside the one test that
-    # turns it off cannot fail the next run's masking assertions.
+    # turns it off cannot fail the next run's masking assertions. Token masking OFF (its default): left
+    # on by a stopped run, it would make every later rule export unusable for import.
     _mask_res = client.call_tool("hub_manage_mcp", {
         "tool": "hub_update_mcp_settings",
         "args": {"settings": {"redactCredentials": True, "redactAccessTokens": False}, "confirm": True}})
-    assert _mask_res.get("success") is True, f"could not pin redactCredentials ON for the run: {_mask_res}"
+    assert _mask_res.get("success") is True, f"could not pin the masking settings for the run: {_mask_res}"
 
     _grps = [s.strip() for s in args.groups.split(",") if s.strip()] if args.groups else None
     _tsts = [s.strip() for s in args.tests.split(",") if s.strip()] if args.tests else None

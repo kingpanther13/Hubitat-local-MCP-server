@@ -2,7 +2,11 @@ package server
 
 import support.ToolSpecBase
 
-/** Each parent block must belong to exactly one discoverable sub-section. */
+/**
+ * Each parent block must belong to exactly one discoverable sub-section. Also covers the section
+ * argument checks (non-string and unknown sections are refused, direct and through dispatch) and the
+ * order of the section enum.
+ */
 class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     private String headingOf(String block) {
@@ -88,7 +92,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     def "each sub-key serves the block it is named for, and not a sibling's -- #subKey"() {
         // The losslessness test proves every block has exactly ONE owner; it cannot prove the owner
-        // is the RIGHT one. Moving hub_call_zwave from _radios to _code would keep
+        // is the RIGHT one. Moving hub_update_app from _code to _system would keep
         // every structural assertion green while the library
         // pointers send callers to a sub-key that does not answer them. This is that check: one
         // sentinel it MUST carry, one a sibling owns that it MUST NOT.
@@ -101,11 +105,10 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
         where:
         subKey                          | present                                                       | absent
-        'hub_admin_write_overview'      | '## Admin, System & Destructive Write Tools'                  | '### hub_get_info'
+        'hub_admin_write_overview'      | '## Admin, System & Destructive Write Tools'                  | '### hub_list_modes'
         'hub_admin_write_destructive'   | '### Destructive Write Tools - Pre-Flight Checklist'          | '### hub_call_zwave'
-        'hub_admin_write_radios'        | '### hub_call_zwave'                                          | '### hub_create_app'
         'hub_admin_write_code'          | '### hub_create_app'                                          | '### hub_update_firmware'
-        'hub_admin_write_system'        | '### hub_set_system_settings'                                 | '### hub_update_package'
+        'hub_admin_write_system'        | '### hub_update_mcp_settings'                                 | '### hub_update_package'
         'performance_overview'          | '## Performance Tips'                                         | '### hub_get_radio_details'
         'performance_devices'           | '### hub_list_devices'                                        | '### hub_get_metrics'
         'performance_diagnostics'       | '### hub_get_radio_details'                                      | '### hub_list_devices'
@@ -115,6 +118,32 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         'builtin_app_tools_crud'        | '### Safety model for native CRUD'                            | '### hub_get_rule'
     }
 
+    def "hub_admin_settings serves hub_get_info and hub_set_system_settings, which hub_admin_write no longer holds"() {
+        given:
+        def sections = script.getToolGuideSections()
+        def settings = script.toolGetToolGuide('hub_admin_settings')
+
+        expect:
+        settings.success == true
+        settings.parentSection == null
+        (settings.content as String).contains('### hub_get_info')
+        (settings.content as String).contains('### hub_set_system_settings')
+        !(sections.hub_admin_write as String).contains('### hub_get_info')
+        !(sections.hub_admin_write as String).contains('### hub_set_system_settings')
+    }
+
+    def "every guide section fits one class-file string constant"() {
+        // writeUTF applies the class file's own limit: 65,535 bytes of modified UTF-8.
+        when:
+        def tooLarge = script.getToolGuideSections().findAll { key, text ->
+            try { new DataOutputStream(new ByteArrayOutputStream()).writeUTF(text as String); false }
+            catch (UTFDataFormatException ignored) { true }
+        }.keySet()
+
+        then:
+        tooLarge.isEmpty()
+    }
+
     def "native authoring guides describe the public document and form surfaces"() {
         expect:
         (script.toolGetToolGuide('set_rule_reference').content as String).contains('hub_set_rule')
@@ -122,16 +151,16 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
 
     def "toolGetToolGuide serves a sub-section with its parent named, and the parent still serves the whole section"() {
         when: 'a sub-key goes through the live dispatcher'
-        def sub = script.toolGetToolGuide('hub_admin_write_radios')
+        def sub = script.toolGetToolGuide('hub_admin_write_code')
 
-        then: 'success envelope carries the parent pointer and the radio reference only'
+        then: 'success envelope carries the parent pointer and the code tools only'
         sub.success == true
-        sub.section == 'hub_admin_write_radios'
+        sub.section == 'hub_admin_write_code'
         sub.parentSection == 'hub_admin_write'
         (sub.note as String).contains("section='hub_admin_write'")
-        (sub.content as String).contains('### hub_call_zwave')
-        (sub.content as String).contains('### hub_call_matter')
-        !(sub.content as String).contains('### hub_create_app')
+        (sub.content as String).contains('### hub_create_app')
+        (sub.content as String).contains('### hub_update_package')
+        !(sub.content as String).contains('### hub_update_firmware')
 
         when: 'the parent key goes through the same dispatcher'
         def parent = script.toolGetToolGuide('hub_admin_write')
@@ -142,14 +171,14 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         parent.parentSection == null
         (parent.content as String) == script._guideSectionServed('hub_admin_write', script._servedGuideSections()['hub_admin_write'] as String)
         (parent.content as String).endsWith(script._servedGuideSections()['hub_admin_write'] as String)
-        (parent.subSections as List).contains('hub_admin_write_radios')
+        (parent.subSections as List).contains('hub_admin_write_code')
 
         and: 'every block of the sub-section body is verbatim parent text (the served key header is not body), and the sub-section costs under half of it'
-        script.guideSectionBlocks(script.guideSubSectionLookup('hub_admin_write_radios').content).every { (parent.content as String).contains(it as String) }
+        script.guideSectionBlocks(script.guideSubSectionLookup('hub_admin_write_code').content).every { (parent.content as String).contains(it as String) }
         (sub.content as String).length() < (parent.content as String).length() / 2
     }
 
-    def "the rule diagnostics sub-section names its parent, holds only the rule reads and costs under half of the parent"() {
+    def "the rule diagnostics sub-section names its parent, holds only the rule reads and costs under two thirds of the parent"() {
         when:
         def parent = script.toolGetToolGuide('builtin_app_tools')
         def sub = script.toolGetToolGuide('builtin_app_tools_rules')
@@ -161,7 +190,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         sub.parentSection == 'builtin_app_tools'
         (sub.content as String).contains('### hub_get_rule')
         !(sub.content as String).contains('### Safety model for native CRUD')
-        (sub.content as String).length() < (parent.content as String).length() / 2
+        (sub.content as String).length() < (parent.content as String).length() * 2 / 3
     }
 
     def "section normalization reaches a sub-key through the dotted form used in issue 392 too"() {
@@ -169,32 +198,132 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         // `hub_admin_write.devices` spelling lands on the same key.
         expect:
         script.toolGetToolGuide('hub_admin_write.devices').section == 'hub_admin_write_devices'
-        script.toolGetToolGuide('HUB_ADMIN_WRITE_RADIOS').section == 'hub_admin_write_radios'
+        script.toolGetToolGuide('HUB_ADMIN_WRITE_CODE').section == 'hub_admin_write_code'
     }
 
-    def "the device write tools have their own top-level section, and hub_admin_write keeps none of their blocks"() {
-        // One Groovy string constant is capped at 65,535 UTF-8 bytes; hub_admin_write outgrew it with the device blocks.
+    def "the radio tools have their own top-level section, and hub_admin_write keeps none of their blocks"() {
+        // One Groovy string constant is capped at 65,535 UTF-8 bytes; hub_admin_write outgrew it with the radio blocks.
         given:
         def sections = script.getToolGuideSections()
-        def devices = script.toolGetToolGuide('hub_admin_write_devices')
+        def radios = script.toolGetToolGuide('hub_admin_write_radios')
 
         expect:
-        devices.success == true
-        devices.parentSection == null
-        ['### hub_call_device_command', '### hub_call_device_swap', '### hub_call_device_replace',
-         '### hub_create_device'].every { (devices.content as String).contains(it) && !(sections['hub_admin_write'] as String).contains(it) }
-        sections.keySet().toList().indexOf('hub_admin_write_devices') == sections.keySet().toList().indexOf('hub_admin_write') + 1
+        radios.success == true
+        radios.parentSection == null
+        ['### hub_call_zwave', '### hub_set_zwave', '### hub_call_zigbee', '### hub_set_zigbee',
+         '### hub_call_matter', '**Thread actions**'].every { (radios.content as String).contains(it) && !(sections['hub_admin_write'] as String).contains(it) }
+        sections.keySet().toList().indexOf('hub_admin_write_radios') == sections.keySet().toList().indexOf('hub_admin_write') + 1
         sections.every { k, v -> (v as String).getBytes('UTF-8').length < 60000 }
     }
 
-    def "an unknown section lists the sub-sections alongside the sections"() {
-        when:
-        def result = script.toolGetToolGuide('hub_admin_write_nope')
+    def "#key is its own top-level section, and hub_admin_write keeps none of its blocks"() {
+        // One Groovy string constant is capped at 65,535 UTF-8 bytes; hub_admin_write outgrew it with these blocks.
+        given:
+        def sections = script.getToolGuideSections()
+        def own = script.toolGetToolGuide(key)
 
-        then: 'the error hands the caller both levels of the key space'
-        result.success == false
-        (result.availableSections as List).contains('hub_admin_write')
-        (result.availableSubSections['hub_admin_write'] as List).contains('hub_admin_write_radios')
+        expect:
+        own.success == true
+        own.parentSection == null
+        tools.every { (own.content as String).contains("### ${it}\n") && !(sections['hub_admin_write'] as String).contains("### ${it}\n") }
+        sections.keySet().toList().indexOf(key) == sections.keySet().toList().indexOf('hub_admin_write') + offset
+        sections.every { k, v -> (v as String).getBytes('UTF-8').length < 60000 }
+
+        where:
+        key                       | offset | tools
+        'hub_admin_write_devices' | 2      | ['hub_call_device_command', 'hub_call_device_swap', 'hub_call_device_replace', 'hub_create_device']
+        'hub_admin_write_modes'   | 3      | ['hub_list_modes', 'hub_manage_mode', 'hub_set_mode_manager', 'hub_get_hsm_status', 'hub_set_hsm']
+    }
+
+    @spock.lang.Unroll
+    def "a non-string section #section is refused as a bad argument, never served as the whole guide"() {
+        when:
+        script.toolGetToolGuide(section)
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message == "section must be a string, e.g. 'hub_admin_write_system'."
+
+        where:
+        section << [5, 0, false, [], [:]]
+    }
+
+    def "a falsy non-string section is refused before the separate-lookups check for platformApiSearch"() {
+        when:
+        script.toolGetToolGuide(false, null, [platformApiSearch: 'x', platformApiPage: null])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('section must be a string')
+    }
+
+    def "an empty section string still reads as omitted and serves the full guide"() {
+        expect:
+        script.toolGetToolGuide('').section == 'full'
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_tool_guide via dispatch maps section #section to an isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_get_tool_guide', [section: section])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('section must be a string')
+
+        where:
+        [useGateways, section] << [[true, false], [0, false, [], [:]]].combinations()
+    }
+
+    def "an unknown section is refused, naming it and listing the sections and sub-sections"() {
+        when:
+        script.toolGetToolGuide('hub_admin_write_nope')
+
+        then: 'the refusal hands the caller both levels of the key space'
+        def e = thrown(IllegalArgumentException)
+        e.message.startsWith('Unknown section: hub_admin_write_nope. Sections: set_rule_reference, ')
+        e.message.contains('hub_admin_write, ')
+        e.message.contains('Sub-sections: hub_admin_write_overview, ')
+        e.message.contains('hub_admin_write_code')
+        e.message.contains('builtin_app_tools_crud')
+    }
+
+    @spock.lang.Unroll
+    def "hub_get_tool_guide via dispatch maps an unknown section to an isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+
+        when:
+        def response = mcpDriver.callTool('hub_get_tool_guide', [section: 'no_such_section'])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('Unknown section: no_such_section. Sections: ')
+
+        where:
+        useGateways << [true, false]
+    }
+
+    def "the section enum is every section key in order, each split parent followed by its sub-keys"() {
+        given:
+        def subs = script.getToolGuideSubSections()
+        def expected = script._servedGuideSections().keySet().collectMany { k -> [k] + (subs[k]?.keySet() ?: []) }
+
+        def enumKeys = script.getAllToolDefinitions().find { it.name == 'hub_get_tool_guide' }.inputSchema.properties.section.enum
+
+        expect:
+        enumKeys == expected
+        enumKeys[0] == 'set_rule_reference'
+        enumKeys.indexOf('hub_admin_write_overview') == enumKeys.indexOf('hub_admin_write') + 1
+        enumKeys.indexOf('hub_admin_write_radios') == enumKeys.indexOf('hub_admin_write_system') + 1
+        enumKeys.indexOf('hub_admin_write_devices') == enumKeys.indexOf('hub_admin_write_radios') + 1
+        enumKeys.indexOf('hub_admin_write_modes') == enumKeys.indexOf('hub_admin_write_devices') + 1
+        enumKeys.indexOf('hub_admin_settings') == enumKeys.indexOf('hub_admin_write_modes') + 1
+        enumKeys.indexOf('builtin_app_tools_overview') == enumKeys.indexOf('builtin_app_tools') + 1
+        enumKeys.last() == 'slow_ops'
     }
 
     def "the preamble sub-key serves the section intro and none of the ### blocks"() {

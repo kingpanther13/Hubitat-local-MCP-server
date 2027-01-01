@@ -9,7 +9,7 @@ import spock.lang.Shared
 /**
  * Issue #257 hub2-source follow-ups (combined PR):
  *  - hub_list_devices scope='all'            -> toolListDevices over the whole Devices page
- *  - hub_set_app_disabled                    -> toolSetAppDisabled (POST /installedapp/disable + read-back)
+ *  - hub_set_app_disabled                    -> toolSetAppDisabled (POST /installedapp/disable + read-back, and its refusals)
  *  - hub_get_radio_details includeTopology  -> _fetchRadioTopology
  *
  * Mocking: hubInternalGet -> hubGet.register(path) closures; hubInternalPostJson -> script.metaClass.
@@ -21,6 +21,8 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
     def setupSpec() {
         // toolGetZwaveDetails reads location.hub; wire a non-null location stub.
         appExecutor.getLocation() >> sharedLocation
+        // hub_set_app_disabled compares its target with this server's own app id.
+        appExecutor.getApp() >> new support.TestChildApp(id: 1L)
     }
 
     private TestDevice dev(Map p) {
@@ -85,6 +87,7 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
 
     def "hub_set_app_disabled posts /installedapp/disable and verifies via read-back"() {
         given:
+        script.metaClass.getAppByAppId = { Long id -> [id: id] }
         settingsMap.enableWrite = true
         settingsMap.enableRead = true
         def posted = [:]
@@ -107,6 +110,7 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
 
     def "hub_set_app_disabled reports failure when read-back disagrees"() {
         given:
+        script.metaClass.getAppByAppId = { Long id -> [id: id] }
         settingsMap.enableWrite = true
         settingsMap.enableRead = true
         script.metaClass.hubInternalPostJson = { String path, String jsonBody, int timeout = 420, boolean isRetry = false -> [status: 200] }
@@ -133,14 +137,13 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
 
     // ---- Item 3: hub_get_radio_details includeTopology -------------------
 
-    def "includeTopology adds the Z-Wave mesh route map"() {
+    def "includeTopology adds the Z-Wave mesh route map and no HTML route table"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/zwaveDetails/json') { params -> JsonOutput.toJson([enabled: true]) }
         hubGet.register('/hub/zwave/getChildAndRouteInfoJson') { params ->
             JsonOutput.toJson([nodes: [[id: 0, name: "Hubitat"]], connectors: [[source: "01", target: "06"]]])
         }
-        hubGet.register('/hub/zwaveTopology') { params -> "01: 06 07" }
 
         when:
         def result = script.toolGetZwaveDetails([includeTopology: true])
@@ -148,7 +151,8 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         then:
         result.topology != null
         result.topology.routes.nodes[0].name == "Hubitat"
-        result.topology.zwaveTopologyTable == "01: 06 07"
+        !result.topology.containsKey("zwaveTopologyTable")
+        !hubGet.calls.any { it.path == '/hub/zwaveTopology' }
     }
 
     def "omitting includeTopology leaves topology absent"() {
@@ -165,6 +169,7 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
 
     def "hub_set_app_disabled(disabled=false) still works on a DISABLED app -- the remedy the edit refusal names"() {
         given: "the re-enable must never route through the edit engine, or a disabled rule is permanently stuck"
+        script.metaClass.getAppByAppId = { Long id -> [id: id] }
         settingsMap.enableWrite = true
         settingsMap.enableRead = true
         def state5 = [id: 5, name: "Notifier", disabled: true]
@@ -268,7 +273,7 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
     }
 
-    def "includeTopology on Zigbee hits the zigbee route endpoint and omits the Z-Wave-only table"() {
+    def "includeTopology on Zigbee hits the zigbee route endpoint"() {
         given:
         settingsMap.enableRead = true
         hubGet.register('/hub/zigbeeDetails/json') { params -> JsonOutput.toJson([enabled: true]) }
@@ -282,11 +287,11 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         then:
         result.topology.endpoint.contains("zigbee")
         result.topology.routes != null
-        !result.topology.containsKey("zwaveTopologyTable")
     }
 
     def "hub_set_app_disabled reports a structured error when the POST throws"() {
         given:
+        script.metaClass.getAppByAppId = { Long id -> [id: id] }
         settingsMap.enableWrite = true
         script.metaClass.hubInternalPostJson = { String path, String jsonBody, int timeout = 420, boolean isRetry = false -> throw new RuntimeException("net down") }
 
@@ -300,6 +305,7 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
 
     def "hub_set_app_disabled flags an unconfirmable write when the read-back throws"() {
         given:
+        script.metaClass.getAppByAppId = { Long id -> [id: id] }
         settingsMap.enableWrite = true
         settingsMap.enableRead = true
         script.metaClass.hubInternalPostJson = { String path, String jsonBody, int timeout = 420, boolean isRetry = false -> [status: 200] }
@@ -312,6 +318,38 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         result.success == false
         result.error?.toLowerCase()?.contains("could not be confirmed")
         result.note?.toLowerCase()?.contains("re-check")
+    }
+
+    @spock.lang.Unroll
+    def "hub_set_app_disabled refuses #label before it writes (gateway=#gateway)"() {
+        given:
+        settingsMap.enableWrite = true
+        settingsMap.useGateways = gateway
+        settingsMap.protectedAppIds = []
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String jsonBody, int timeout = 420, boolean isRetry = false -> posts << path; [result: true] }
+        script.metaClass.getAppByAppId = { Long id -> id == 999999L ? null : [id: id] }
+        hubGet.register('/installedapp/statusJson/999999') { throw new support.HubHttpException(404, 'Not Found', support.HubHttpException.NO_APP) }
+
+        when:
+        def response = mcpDriver.callTool("hub_set_app_disabled", [appId: appId, disabled: disabled])
+
+        then:
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.contains(text)
+        posts.isEmpty()
+
+        where:
+        [gateway, row] << [[true, false], [
+            ['a value that is not true or false', 5, 'yes', "disabled must be true or false (got 'yes')"],
+            ['a number', 5, 1, "disabled must be true or false (got '1')"],
+            ['an app the hub does not have', 999999, true, 'App 999999 not found: This app could not be found. Refresh the Apps list and try again. Nothing was changed.'],
+            ["this server's own app", 1, true, 'cannot disable the MCP Rule Server app itself'],
+        ]].combinations()
+        label = row[0]
+        appId = row[1]
+        disabled = row[2]
+        text = row[3]
     }
 
     def "hub_set_app_disabled requires the disabled arg"() {
@@ -332,7 +370,6 @@ class Issue257DeviceAppMeshSpec extends ToolSpecBase {
         hubPage([[id: 1, label: "A"]])
         hubGet.register('/hub/zwaveDetails/json') { params -> JsonOutput.toJson([enabled: true]) }
         hubGet.register('/hub/zwave/getChildAndRouteInfoJson') { params -> JsonOutput.toJson([nodes: [], connectors: []]) }
-        hubGet.register('/hub/zwaveTopology') { params -> "table" }
 
         when:
         def devs = script.executeTool("hub_list_devices", [scope: "all"])

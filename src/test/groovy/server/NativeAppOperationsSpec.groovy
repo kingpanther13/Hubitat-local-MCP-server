@@ -3,18 +3,21 @@ package server
 import groovy.json.JsonOutput
 import spock.lang.Shared
 import spock.lang.Unroll
+import support.HubHttpException
 import support.TestChildApp
 import support.TestLocation
 import support.ToolSpecBase
 
 /**
- * hub_set_native_app create and update run the native form engine the way the browser does
+ * hub_set_native_app create and update run the native form engine the way the browser does:
  * the parent's create_child control, the new app's first page and its Done; on an
  * existing app the page's Done, and on a sub-page the Done of the page it returns to. A refusal
  * fires before the page is posted; a create refused once its child exists removes the child and
  * returns success:false. An update input whose own save reveals a required one stops before the
  * Done and reports partial. The hub answers an accepted Done with a location; a Done it answers by
  * rendering a page again fails the call. One read-back after the Done reports what the hub stored.
+ * group, set_type and config use the hub's own endpoints instead of a page; their stubs return the
+ * answers a hub gave.
  */
 class NativeAppOperationsSpec extends ToolSpecBase {
     @Shared TestChildApp serverApp = new TestChildApp(id: 1L, label: 'MCP')
@@ -61,7 +64,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         settingsMap.enableMandatoryBPS = false
         settingsMap.backupBeforeRuleEdits = false
         stateMap.lastBackupTimestamp = 1234567890000L
-        atomicStateMap.parentAppIds = [notifier: 40, rule_machine: 43, thermostat_scheduler: 45, basic_rule: 46, button_controller: 47, groups_scenes: 48]
+        pages['/hub2/appsList'] = [apps: [40: 'Notifications', 43: 'Rule Machine', 45: 'Thermostat Schedulers', 46: 'Basic Rules', 47: 'Button Controllers', 48: 'Groups and Scenes'].collect { id, type ->
+            [data: [id: id, name: type, type: type, user: false, hidden: false], children: []] }, systemAppTypes: []]
         ['NATIVE_FORM_CONTEXTS', 'NATIVE_FORM_BUSY', 'NATIVE_FORM_OVERSIZED'].each { name -> sharedMap(name).clear() }
         script.metaClass.getAppByAppId = { Long id -> apps[id] }
         script.metaClass.hubInternalGet = { String path, Map query = null, int timeout = 30, boolean retry = false ->
@@ -71,12 +75,14 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             if (page instanceof List) page = page.size() > 1 ? page.remove(0) : page[0]
             if (page instanceof Closure) page = page.call()
             if (page == null) throw new IllegalStateException("status code: 404, unexpected GET ${path}")
-            JsonOutput.toJson(page)
+            page instanceof CharSequence ? page.toString() : JsonOutput.toJson(page)
         }
         script.metaClass.hubInternalGetRaw = { String path, Map query = null, Integer timeout = 30 ->
             raws << path
             def created = path =~ /^\/installedapp\/createchild\/hubitat\/.+\/parent\/\d+$/
             if (created.find()) return [status: 302, location: "/installedapp/configure/${replies.createdId}", data: '']
+            // The type id the specs use for the app to add; the hub redirects to the app it made, or to the one it has.
+            if (path == '/installedapp/create/7' && replies.added) return [status: 302, location: "/installedapp/configure/${replies.added}", data: '']
             def removal = path =~ /^\/installedapp\/forcedelete\/(\d+)\/quiet$/
             if (removal.find()) {
                 if (deleteFails) return [status: 500, data: '']
@@ -155,12 +161,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             page(90L, notifierInputs(), [label: 'Front door', installed: true, settings: [origLabel: 'Front door', logging: 'true']])])
 
         when:
-        def result = create([appType: 'notifier', name: 'Front door', fields: [logging: true]])
+        def result = create([appType: 'Notifications', name: 'Front door', fields: [logging: true]])
 
         then:
         result.success
         result.appId == 90L
-        result.appType == 'notifier'
+        result.appType == 'Notifier'
         result.label == 'Front door'
         result.fieldsApplied == ['logging', 'origLabel']
         !result.containsKey('backup')
@@ -183,7 +189,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             page(91L, [input('origLabel', 'text', [required: true])], [label: 'Hall', installed: true, settings: [origLabel: 'Hall']])])
 
         when:
-        def result = create([appType: 'rule_machine', name: 'Hall'])
+        def result = create([appType: 'Rule Machine', name: 'Hall'])
 
         then:
         result.success
@@ -196,6 +202,8 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         given:
         if (control) parentAt(40L, 'notifierChild', 'Notifier')
         else pages['/installedapp/configure/json/40'] = page(40L, [])
+        pages['/hub2/appsList'].systemAppTypes = [[id: 7, name: 'Notifications']]
+        replies.added = 40
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()),
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
         if (lost) {
@@ -209,7 +217,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 40L, page: [name: 'mainPage']]
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         result.success == (control && !lost)
@@ -222,19 +230,317 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'the parent offers no create control' | false   | false | ['other:caller']
     }
 
-    def 'a parent page without a create control for the type refuses before anything is created'() {
+    @Unroll
+    def 'a parent page that does not settle which child to create refuses before anything is created: #offers for #childType'() {
         given:
-        pages['/installedapp/configure/json/40'] = page(40L, [[element: 'app', namespace: 'hubitat', appName: 'Notifier Plus', name: 'other', appId: 40L]])
+        pages['/installedapp/configure/json/40'] = page(40L, offers.collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 40L] })
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'] + (childType ? [childType: childType] : [:]))
 
         then:
         !result.success
-        result.error.contains('offers no control that creates Notifier')
-        result.error.contains('Notifier Plus')
+        result.error == "${made}. Nothing was created.".toString()
+        result.childTypes == types
+        result.note.contains("open that page with operation:'form'") == !offers
         raws.isEmpty()
         posts.isEmpty()
+
+        where:
+        offers                     | childType  || made                                                 | types
+        ['Notifier Plus']          | 'Notifier' || 'The Notifications page creates Notifier Plus; pass one as childType'        | ['Notifier Plus']
+        ['Group-2.1', 'Scene-1.2'] | null       || 'The Notifications page creates Group-2.1, Scene-1.2; pass one as childType' | ['Group-2.1', 'Scene-1.2']
+        []                         | 'Notifier' || 'The Notifications page creates no child apps'                               | null
+    }
+
+    def 'childType picks among the apps a parent page creates'() {
+        given:
+        pages['/installedapp/configure/json/48'] = page(48L, ['Group-2.1', 'Scene-1.2'].collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 48L] })
+        childAt(90L, 48L, 'Scene-1.2', [page(90L, notifierInputs()), page(90L, notifierInputs(), [label: 'S', installed: true, settings: [origLabel: 'S']])])
+
+        when:
+        def result = create([appType: 'Groups and Scenes', childType: 'Scene-1.2', name: 'S'])
+
+        then:
+        result.success
+        result.appType == 'Scene-1.2'
+        raws == ['/installedapp/createchild/hubitat/Scene-1.2/parent/48']
+    }
+
+    @Unroll
+    def 'a protected parent gets no child app, whatever Developer Mode says (#developerMode)'() {
+        given:
+        settingsMap.enableDeveloperMode = developerMode
+        settingsMap.protectedAppIds = ['48']
+        pages['/installedapp/configure/json/48'] = page(48L, ['Group-2.1', 'Scene-1.2'].collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 48L] })
+
+        when:
+        create([appType: 'Groups and Scenes', childType: 'Scene-1.2', name: 'S'])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('App 48 is protected: cannot create a child app under')
+        raws.isEmpty() && posts.isEmpty()
+
+        where:
+        developerMode << [false, true]
+    }
+
+    @Unroll
+    def 'a parent installed for a create it cannot do is reported: page offers #offers, delete fails #fails'() {
+        given:
+        pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
+        replies.added = 40
+        script.metaClass._commitUserAppInstall = { Integer id, String label -> [success: true] }
+        script.metaClass.getChildAppsByParentId = { Object id -> [] }
+        existing(40L, 'Notifications')
+        pages['/installedapp/configure/json/40'] = page(40L, offers.collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 40L] })
+        deleteFails = fails
+
+        when:
+        def result = create([appType: 'Notifications', name: 'N'] + (offers ? [:] : [childType: 'Notifier']))
+
+        then:
+        !result.success
+        result.error.contains('Nothing was created.')
+        result.error.contains(message)
+        deleted == removed
+
+        where:
+        offers     | fails || removed | message
+        []         | false || [40]    | 'Notifications was added to the hub for this, and removed again.'
+        []         | true  || []      | 'Notifications was added to the hub for this as app 40 and could not be removed: '
+        ['A', 'B'] | false || [40]    | 'Notifications was added to the hub for this, and removed again.'
+    }
+
+    // The hub adds Notifications (type 7) as app 40, whose first page renders these inputs and create controls.
+    // The hub takes the first Done with a 200, but the app reads installed only when installed is true.
+    private void addable(List inputs, List offers, boolean installed = false) {
+        pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
+        replies.added = 40
+        script.metaClass.hubInternalPostForm = { String path, Map body, Integer t = 420 -> [status: 200, data: '{}'] }
+        script.metaClass.getChildAppsByParentId = { Object id -> [] }
+        existing(40L, 'Notifications')
+        Map first = page(40L, inputs + offers.collect { [element: 'app', namespace: 'hubitat', appName: it, name: it, appId: 40L] }, [installed: installed])
+        pages['/installedapp/configure/json/40/mainPage'] = first
+        pages['/installedapp/configure/json/40'] = [first, first]
+    }
+
+    def 'an app that makes no child apps is itself what create makes, with its name and fields set'() {
+        given: 'the hub does not install it before its fields are filled'
+        addable(notifierInputs(), [])
+        pages['/installedapp/configure/json/40'] << page(40L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N', logging: 'true']])
+
+        when:
+        def result = create([appType: 'Notifications', name: 'N', fields: [logging: true]])
+
+        then:
+        result.success
+        result.appId == 40L
+        result.appType == 'Notifications'
+        result.fieldsApplied == ['logging', 'origLabel']
+        posts*.body*._action_update == ['Done']
+        deleted.isEmpty()
+        raws == ['/installedapp/create/7']
+    }
+
+    @Unroll
+    def 'the hub decides whether an app that makes no child apps can be added again: #label'() {
+        given: 'app 40, and as many more, are installed already'
+        addable([], [], true)
+        installed.each { existing(it as Long, 'Notifications') }
+        pages['/hub2/appsList'].apps = installed.collect { [data: [id: it, name: 'Notifications', type: 'Notifications', user: false, hidden: false], children: []] }
+        pages['/installedapp/configure/json/42'] = pages['/installedapp/configure/json/42/mainPage'] = page(42L, [], [installed: true])
+        existing(42L, 'Notifications')
+        replies.added = answer
+
+        when:
+        def result = create([appType: 'Notifications'])
+
+        then:
+        result.success == ok
+        result.appId == (ok ? 42L : null)
+        result.error == error
+        ok || result.note.startsWith("Change it with hub_set_native_app(operation:'update', appId:40).")
+        raws == ['/installedapp/create/7']
+        deleted.isEmpty()
+
+        where:
+        label                    | installed | answer || ok    | error
+        'a second one'           | [40]      | 42     || true  | null
+        'a third one'            | [40, 41]  | 42     || true  | null
+        'the hub keeps only one' | [40]      | 40     || false | 'The hub answered with the Notifications app it has already, app 40, instead of adding another. Nothing was created.'
+    }
+
+    @Unroll
+    def 'a second app that cannot be finished is removed, and the first one is left alone: #scenario'() {
+        given:
+        addable([], [], true)
+        existing(40L, 'Notifications')
+        existing(42L, 'Notifications')
+        pages['/hub2/appsList'].apps = [[data: [id: 40, name: 'Notifications', type: 'Notifications', user: false, hidden: false], children: []]]
+        if (!lost) pages['/installedapp/configure/json/42'] = pages['/installedapp/configure/json/42/mainPage'] = page(42L, [input('logging', 'bool')], [installed: true])
+        replies.added = 42
+
+        when:
+        def result
+        try { result = create([appType: 'Notifications'] + args) }
+        catch (Exception refused) { result = [success: false, error: refused.message] }
+
+        then:
+        !result.success
+        deleted == [42]
+
+        where:
+        scenario           | args                | lost
+        'a field refused'  | [fields: [nope: 1]] | false
+        'its page is lost' | [:]                 | true
+    }
+
+    @Unroll
+    def 'an app of its own is removed once when its #scenario is refused'() {
+        given:
+        addable([input('logging', 'bool')], [])
+        deleteFails = fails
+
+        when:
+        def result = create([appType: 'Notifications'] + args)
+
+        then:
+        !result.success
+        result.error.contains(message)
+        !result.error.contains('was added to the hub for this')
+        result.appId == (fails ? 40L : null)
+        deleted == (fails ? [] : [40])
+
+        where:
+        scenario                   | args                | fails || message
+        'field'                    | [fields: [nope: 1]] | false || 'nope'
+        'name'                     | [name: 'N']         | false || 'renders no label input'
+        'field, and not removable' | [fields: [nope: 1]] | true  || 'Removing the unfinished app then failed: '
+    }
+
+    def 'a new Climate scheduler is changed with config'() {
+        given:
+        addable([], [], true)
+        pages['/hub2/appsList'].systemAppTypes[0].name = 'Climate scheduler'
+        existing(40L, 'Climate scheduler')
+
+        when:
+        def result = create([appType: 'Climate scheduler'])
+
+        then:
+        result.success
+        result.note.startsWith("Created Climate scheduler app 40. Change its settings with hub_set_native_app(operation:'config', appId:40,")
+    }
+
+    def 'an installed Climate scheduler is changed with config'() {
+        given:
+        pages['/hub2/appsList'] = [apps: [[id: 40, data: [id: 40, name: 'Climate scheduler', type: 'Climate scheduler'], children: []]], systemAppTypes: [[id: 7, name: 'Climate scheduler']]]
+        replies.added = 40
+        existing(40L, 'Climate scheduler')
+        pages['/installedapp/configure/json/40'] = page(40L, [])
+
+        when:
+        def result = create([appType: 'Climate scheduler'])
+
+        then:
+        !result.success
+        result.note.startsWith("Change it with hub_set_native_app(operation:'config', appId:40).")
+    }
+
+    def 'an app of its own whose Done the hub refuses is removed once, and the error names what its page asks for'() {
+        given:
+        addable([input('logging', 'bool')], [])
+        replies['/installedapp/update/json'] = [page(40L, notifierInputs())]
+
+        when:
+        def result = create([appType: 'Notifications'])
+
+        then:
+        !result.success
+        result.error.contains('the page asks for origLabel')
+        result.error.contains('The new app was removed, so no Notifications was created')
+        result.note.startsWith('Create it again with a value for each in fields.')
+        !result.error.contains('was added to the hub for this')
+        deleted == [40]
+    }
+
+    def 'a parent the hub did not install is removed, and the hub\'s reason is the error'() {
+        given:
+        addable([], ['Notifier'])
+
+        when:
+        def result = create([appType: 'Notifications', name: 'N'])
+
+        then:
+        !result.success
+        result.error == 'The hub did not install Notifications: Done POST returned 200 but the instance still reads app.installed=false -- ' +
+            'the commit did not take (inert shell). Notifications was added to the hub for this, and removed again.'
+        deleted == [40]
+        raws.size() == 2
+    }
+
+    def 'the parent of the room lighting apps is not created by itself'() {
+        when:
+        create([appType: 'Room Occupancy Lighting Parent'])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains("use operation:'config' with args:{roomId, config:{enabled:true}}")
+        gets.isEmpty()
+        raws.isEmpty()
+    }
+
+    @Unroll
+    def 'a parent added for a create the new app\'s page refuses goes with the new app (another child: #others)'() {
+        given:
+        pages['/hub2/appsList'] = [apps: [], systemAppTypes: [[id: 7, name: 'Notifications', allowNewInstances: true]]]
+        replies.added = 40
+        script.metaClass._commitUserAppInstall = { Integer id, String label -> [success: true] }
+        existing(40L, 'Notifications')
+        script.metaClass.getChildAppsByParentId = { Object id -> others }
+        pages['/installedapp/configure/json/40'] = page(40L, [[element: 'app', namespace: 'hubitat', appName: 'Notifier', name: 'Notifier', appId: 40L]])
+        childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs())])
+
+        when:
+        def result = create([appType: 'Notifications', fields: [noSuchField: '1']])
+
+        then:
+        !result.success
+        deleted == (others ? [90] : [90, 40])
+        result.error.endsWith('Notifications was added to the hub for this, and removed again.') == !others
+
+        where:
+        others << [[], [[id: 91]]]
+    }
+
+    @Unroll
+    def 'several installed parents need parentId, and a wrong one is refused before anything is installed: #parentId of #ids'() {
+        given:
+        pages['/hub2/appsList'] = [apps: ids.collect { [data: [id: it, type: 'Notifications', user: false, hidden: false], children: []] },
+            systemAppTypes: [[id: 7, name: 'Notifications']]]
+        ids.each { parentAt(it as Long, 'notifierChild', 'Notifier') }
+        childAt(90L, 41L, 'Notifier', [page(90L, notifierInputs()), page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N']])])
+
+        when:
+        def result = null
+        String refused = null
+        try { result = create([appType: 'Notifications', name: 'N'] + (parentId ? [parentId: parentId] : [:])) }
+        catch (IllegalArgumentException e) { refused = e.message }
+
+        then:
+        refused == message
+        (result?.success == true) == (message == null)
+        raws == (message ? [] : ['/installedapp/createchild/hubitat/Notifier/parent/41'])
+        gets == (parentId ? ['/hub2/appsList'] : ['/hub2/appsList', '/installedapp/configure/json/40']) || message == null
+
+        where:
+        ids      | parentId || message
+        [40, 41] | 41       || null
+        [40, 41] | null     || "The hub has 2 'Notifications' apps (40, 41); pass parentId to choose one. Nothing was created."
+        [40, 41] | 99       || "parentId 99 is not an installed 'Notifications' app; 40, 41 is. Nothing was created."
+        []       | 99       || "parentId 99 is not an installed 'Notifications' app; none is installed, so omit it. Nothing was created."
     }
 
     @Unroll
@@ -248,27 +554,27 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         then:
         !result.success
-        result.appType == 'notifier'
+        result.appType == 'Notifier'
         !result.containsKey('appId')
         result.error.contains(message)
-        result.error.contains('The new app was removed, so nothing was created.')
+        result.error.contains('The new app was removed, so no Notifier was created.')
         result.note.contains("hub_get_tool_guide(section='set_native_app_reference')")
         deleted == [90]
         posts.isEmpty()
 
         where:
         label                     | args                                                                   | message
-        'unknown field'           | [appType: 'notifier', name: 'N', fields: [nope: 1]]                   | 'Field is not present on the current native page: nope'
-        'button in fields'        | [appType: 'notifier', name: 'N', fields: [go: 'x']]                   | 'go is a button on the current native page'
-        'bad enum'                | [appType: 'notifier', name: 'N', fields: [devType: 'Fax']]            | 'Invalid native choice for devType'
-        'unknown device id'       | [appType: 'notifier', name: 'N', fields: [switches: ['99']]]          | 'Invalid native choice for switches'
-        'device cardinality'      | [appType: 'notifier', name: 'N', fields: [switches: '7']]             | 'Incorrect cardinality for switches'
-        'required empty for Done' | [appType: 'notifier']                                                 | 'Complete required native fields before navigating: origLabel'
+        'unknown field'           | [appType: 'Notifications', name: 'N', fields: [nope: 1]]                   | 'Field is not present on the current native page: nope'
+        'button in fields'        | [appType: 'Notifications', name: 'N', fields: [go: 'x']]                   | 'go is a button on the current native page'
+        'bad enum'                | [appType: 'Notifications', name: 'N', fields: [devType: 'Fax']]            | 'The page does not offer Fax for devType'
+        'unknown device id'       | [appType: 'Notifications', name: 'N', fields: [switches: ['99']]]          | 'The page does not offer 99 for switches'
+        'device cardinality'      | [appType: 'Notifications', name: 'N', fields: [switches: '7']]             | 'Incorrect cardinality for switches'
+        'required empty for Done' | [appType: 'Notifications']                                                 | 'origLabel: required but empty'
     }
 
     def 'a label passed as name and in fields is refused from the arguments alone, before any parent is found or rendered'() {
         when:
-        create([appType: 'notifier', name: 'N', fields: [origLabel: 'M']])
+        create([appType: 'Notifications', name: 'N', fields: [origLabel: 'M']])
 
         then:
         def refused = thrown(IllegalArgumentException)
@@ -279,28 +585,19 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         gets.isEmpty()
     }
 
-    @spock.lang.Unroll
-    def 'a button_controller create without buttonDev (#label) is refused before the parent is found or installed'() {
+    def 'a Button Controller create without its button device is refused by its own first page and the app removed'() {
         given:
-        atomicStateMap.parentAppIds = [:]
+        parentAt(47L, 'childButtons', 'Button Controller-5.1')
+        childAt(92L, 47L, 'Button Controller-5.1', [page(92L, [input('buttonDev', 'capability.pushableButton', [multiple: true, required: true])])])
 
         when:
-        create(args)
+        def result = create([appType: 'Button Controllers'])
 
         then:
-        IllegalArgumentException e = thrown()
-        e.message.contains('button_controller requires fields.buttonDev')
-        e.message.contains('Nothing was created.')
-        gets.isEmpty()
-        raws.isEmpty()
+        !result.success
+        result.error.contains('buttonDev: required but empty')
+        deleted == [92]
         posts.isEmpty()
-        deleted.isEmpty()
-
-        where:
-        label            | args
-        'no fields'      | [appType: 'button_controller']
-        'other fields'   | [appType: 'button_controller', fields: [origLabel: 'Kitchen']]
-        'empty buttonDev'| [appType: 'button_controller', fields: [buttonDev: []]]
     }
 
     def 'name is refused, and the new app removed, when the first page renders no label input'() {
@@ -309,12 +606,12 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(92L, 47L, 'Button Controller-5.1', [page(92L, [input('buttonDev', 'capability.pushableButton', [multiple: true, required: true])])])
 
         when:
-        def result = create([appType: 'button_controller', name: 'Kitchen', fields: [buttonDev: ['7']]])
+        def result = create([appType: 'Button Controllers', name: 'Kitchen', fields: [buttonDev: ['7']]])
 
         then:
         !result.success
         result.error.contains("renders no label input (origLabel, name or the app's own label)")
-        result.error.contains('The new app was removed, so nothing was created.')
+        result.error.contains('The new app was removed, so no Button Controller-5.1 was created.')
         deleted == [92]
         posts.isEmpty()
     }
@@ -326,7 +623,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         deleteFails = true
 
         when:
-        def result = create([appType: 'notifier', name: 'N', fields: [nope: 1]])
+        def result = create([appType: 'Notifications', name: 'N', fields: [nope: 1]])
 
         then:
         !result.success
@@ -342,7 +639,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(90L, 40L, 'Notifier', [{ -> throw new IOException('read timed out') }])
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
@@ -359,7 +656,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         postFailure = { String path, Map body -> throw new IOException('read timed out') }
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
@@ -375,7 +672,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(90L, 40L, 'Notifier', [page(90L, notifierInputs()), { -> throw new IOException('read timed out') }])
 
         when:
-        def result = create([appType: 'notifier', name: 'N', fields: [logging: true]])
+        def result = create([appType: 'Notifications', name: 'N', fields: [logging: true]])
 
         then:
         !result.success
@@ -392,13 +689,27 @@ class NativeAppOperationsSpec extends ToolSpecBase {
             page(90L, notifierInputs(), [label: 'N', installed: true, settings: [origLabel: 'N', logging: 'false']])])
 
         when:
-        def result = create([appType: 'notifier', name: 'N', fields: [logging: true]])
+        def result = create([appType: 'Notifications', name: 'N', fields: [logging: true]])
 
         then:
         !result.success
         result.fieldsNotLanded == ['logging']
         result.fieldsApplied == ['origLabel']
         result.note.contains('did not store the value written for logging')
+    }
+
+    def 'a text whose markup the page post removes has landed when the hub holds the text without it'() {
+        given:
+        existing(74L, 'Community App')
+        List inputs = [input('note', 'text')]
+        pages['/installedapp/configure/json/74'] = [page(74L, inputs), page(74L, inputs, [settings: [note: 'a b']])]
+
+        when:
+        def result = update(74L, [fields: [note: 'a <i>b</i>']])
+
+        then:
+        result.success
+        posts[0].body['settings[note]'] == 'a b'
     }
 
     def 'a submitOnChange input posts first and the Done goes on the page that post renders, with its new defaults'() {
@@ -411,7 +722,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [page(93L, revealed, [settings: [therm: ['7': 'Lamp']]]), DONE]
 
         when:
-        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+        def result = create([appType: 'Thermostat Schedulers', fields: [therm: ['7']]])
 
         then:
         result.success
@@ -435,7 +746,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         postFailure = { String path, Map body -> if (body._action_update == 'Done') throw new IllegalStateException('relay dropped') }
 
         when:
-        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+        def result = create([appType: 'Thermostat Schedulers', fields: [therm: ['7']]])
 
         then:
         !result.success
@@ -463,7 +774,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << message }
 
         when:
-        def result = operation == 'create' ? create([appType: 'thermostat_scheduler', fields: [note: 'x']]) : update(93L, [fields: [note: 'x']])
+        def result = operation == 'create' ? create([appType: 'Thermostat Schedulers', fields: [note: 'x']]) : update(93L, [fields: [note: 'x']])
 
         then:
         posts.findAll { it.path == '/installedapp/update/json' }*.body*._action_update == sent
@@ -509,7 +820,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         deleteFails = removalFails
 
         when:
-        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+        def result = create([appType: 'Thermostat Schedulers', fields: [therm: ['7']]])
 
         then:
         !result.success
@@ -530,7 +841,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(94L, 46L, 'Basic Rule-1.0', [page(94L, inputs, [install: false]), page(94L, inputs, [install: false, settings: [comments: 'note']])])
 
         when:
-        def result = create([appType: 'basic_rule', fields: [comments: 'note']])
+        def result = create([appType: 'Basic Rules', fields: [comments: 'note']])
 
         then:
         result.success
@@ -548,7 +859,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
         when:
         def result = script.handleGateway('hub_manage_native_rules_and_apps', 'hub_set_native_app',
-            [operation: 'create', args: [appType: 'notifier', name: 'GW'], confirm: true])
+            [operation: 'create', args: [appType: 'Notifications', name: 'GW'], confirm: true])
 
         then:
         result.isError != true
@@ -692,9 +1003,9 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         label               | fields                 | message
         'unknown field'     | [nope: 1]              | 'Field is not present on the current native page: nope'
         'button in fields'  | [go: 'x']              | 'go is a button on the current native page'
-        'bad enum'          | [devType: 'Fax']       | 'Invalid native choice for devType'
-        'unknown device id' | [switches: ['99']]     | 'Invalid native choice for switches'
-        'required emptied'  | [origLabel: '']        | 'Required field: origLabel'
+        'bad enum'          | [devType: 'Fax']       | 'The page does not offer Fax for devType'
+        'unknown device id' | [switches: ['99']]     | 'The page does not offer 99 for switches'
+        'required emptied'  | [origLabel: '']        | 'origLabel: required but empty'
         'object value'      | [logging: [a: 1]]      | 'Scalar values are required for logging'
     }
 
@@ -973,33 +1284,39 @@ class NativeAppOperationsSpec extends ToolSpecBase {
 
     // ---------------------------------------------------------------- button_rule
 
-    private Map controllerPage(List inputs) { page(60L, inputs) }
+    private Map controllerState
+    private List controllerButtons
+    private List controllerEvents
 
-    private static Map addButton(boolean disabled = false) { input('true', 'button', [title: 'Add Button', state: 'addBut', submitOnChange: true] + (disabled ? [disabled: true] : [:])) }
-
-    private static Map setButton(String name, boolean disabled = false) { input(name, 'button', [title: "Create Button Rule for ${name}".toString(), state: 'setBut', submitOnChange: true] + (disabled ? [disabled: true] : [:])) }
-
-    private void controller(String typeName = 'Button Controller-5.1') {
-        apps[60L] = [id: 60L, appType: [namespace: 'hubitat', name: typeName], disabled: false]
+    // A live Button Controller: it names its device's buttons and events, keeps each rule it made under childApps
+    // ("<button>.<event>"), and makes one while its page is drawn after a press of its setBut button.
+    private void controller(String typeName = 'Button Controller-5.1', Long makes = null) {
+        controllerState = [childApps: [:], removedActs: []]
+        controllerButtons = [1, 2]
+        controllerEvents = ['pushed', 'held', 'doubleTapped', 'released']
+        apps[60L] = [id: 60L, parentAppId: 47L, appType: [namespace: 'hubitat', name: typeName], disabled: false]
+        def handle = new Expando(id: 60L, getState: { -> controllerState }, getAllButtons: { -> controllerButtons }, getAllButtonPushedTypes: { -> controllerEvents })
+        script.metaClass.getChildAppsByParentId = { Long id -> gets << "children:${id}".toString(); id == 47L ? [handle] : [] }
+        pages['/installedapp/configure/json/60'] = { ->
+            def press = posts.find { it.body.stateAttribute == 'setBut' }
+            if (press && makes != null) controllerState.childApps[press.body.name.replace(' ', '.')] = makes
+            page(60L, [])
+        }
     }
 
-    private Map openedRule(Long id) {
-        [app: [id: 60L], configPage: [name: 'mainPage', sections: [[body: [[element: 'paragraph',
-            description: "<script>{window.open('/installedapp/configure/${id}/selectActions?resetScroll=true', '_self');}</script>".toString()]]]]]]
+    private void buttonRule(Long id, Long parentId = 60L) {
+        apps[id] = [id: id, parentAppId: parentId, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'Btn: button 1 pushed', disabled: false]
     }
 
-    def 'a button rule runs the controller page: Add Button, the number, the reload, then that event create control'() {
+    private Map createButtonRule(Map extra = [:]) { create([controllerId: 60, buttonNumber: 1, event: 'pushed'] + extra) }
+
+    def 'a button rule is one press of the controller\'s own create button, and its id is the one the controller keeps'() {
         given:
-        controller()
-        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'Btn: button 1 pushed', disabled: false]
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), controllerPage([setButton('1 pushed'), setButton('1 held'), addButton()])]
-        replies['/installedapp/update/json'] = [
-            controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['1', '2']]), input('cancelBtn', 'button', [title: 'Cancel'])]),
-            controllerPage([]),
-            openedRule(95L)]
+        controller('Button Controller-5.1', 95L)
+        buttonRule(95L)
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = createButtonRule()
 
         then:
         result.success
@@ -1007,121 +1324,23 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         result.label == 'Btn: button 1 pushed'
         result.controllerId == 60L
         result.backup.skipped == true
-        posts*.path == ['/installedapp/btn', '/installedapp/update/json', '/installedapp/update/json', '/installedapp/btn', '/installedapp/update/json']
-        posts[0].body.stateAttribute == 'addBut'
-        posts[2].body['settings[newBut]'] == '["1"]'
-        posts[3].body.name == '1 pushed'
-        posts[3].body.stateAttribute == 'setBut'
-        gets.count { it == '/installedapp/configure/json/60' } == 2
-    }
-
-    def 'a button rule create that fails at its last step still reports the defaults its controller page posts sent'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton(), input('dfl', 'number', [defaultValue: 3])]), controllerPage([setButton('1 pushed'), addButton()])]
-        replies['/installedapp/update/json'] = [
-            controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['1', '2']]), input('cancelBtn', 'button', [title: 'Cancel'])]),
-            controllerPage([])]
-        postFailure = { String path, Map body -> if (path == '/installedapp/btn' && body.name == '1 pushed') throw new IllegalStateException('relay dropped') }
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        result.partial == true
-        posts[1].body['settings[dfl]'] == '3'
-        result.defaultsPosted == ['dfl']
-    }
-
-    def 'a button the controller already defines goes straight to its create control'() {
-        given:
-        controller()
-        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
-        replies['/installedapp/update/json'] = [openedRule(95L)]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
-
-        then:
-        result.success
-        result.appId == 95L
-        posts*.body*.stateAttribute == ['setBut', null]
-    }
-
-    def 'a button rule create that writes to the controller drops every caller form context and too-large record of it, and only it'() {
-        given:
-        controller()
-        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
-        replies['/installedapp/update/json'] = [openedRule(95L)]
-        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 61L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
-        sharedMap('NATIVE_FORM_OVERSIZED')['fifth:caller'] = [appId: 61L, page: 'mainPage', expires: Long.MAX_VALUE]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
-
-        then:
-        result.success
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
-        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fifth:caller'] as Set
-    }
-
-    def 'a button rule create refused before it writes drops only the calling caller form context and too-large record of the controller'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
-        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
-        sharedMap('NATIVE_FORM_OVERSIZED')[script._nfCallerKey()] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
-        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
-
-        when:
-        create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        thrown(IllegalArgumentException)
-        posts.isEmpty()
-        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['other:caller'] as Set
-        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == ['fourth:caller'] as Set
-    }
-
-    def 'a button number the Add Button picker does not offer is refused after the page Cancel'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = controllerPage([addButton()])
-        pages['/installedapp/configure/json/60/mainPage'] = controllerPage([addButton()])
-        replies['/installedapp/update/json'] = [controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: ['2', '3']]), input('cancelBtn', 'button', [title: 'Cancel'])])]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        !result.partial
-        result.error.contains('offers buttons [2, 3], not 1')
-        result.error.contains('The controller was left unchanged.')
-        result.note.contains('Cancel was pressed; the controller renders as before.')
-        result.backup.skipped == true
-        posts.findAll { it.path == '/installedapp/btn' }*.body*.name == ['true', 'cancelBtn']
-        !posts.any { it.body.stateAttribute == 'setBut' }
-        gets.count { it == '/installedapp/configure/json/60' } == 2
+        posts*.path == ['/installedapp/btn']
+        posts[0].body.name == '1 pushed'
+        posts[0].body.stateAttribute == 'setBut'
+        gets.count { it == '/installedapp/configure/json/60' } == 1
     }
 
     @Unroll
-    def 'a button rule the controller page cannot make is refused before any write: #label'() {
+    def 'a button rule the controller cannot make is refused before any write: #label'() {
         given:
         controller(typeName)
-        pages['/installedapp/configure/json/60'] = controllerPage(inputs)
-
+        if (state) controllerState.putAll(state)
+        if (buttons != null) controllerButtons = buttons
+        buttonRule(95L)
         sharedMap('NATIVE_FORM_CONTEXTS').anotherCaller = [appId: 60L, page: [name: 'mainPage']]
 
         when:
-        create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        createButtonRule()
 
         then:
         def e = thrown(IllegalArgumentException)
@@ -1130,12 +1349,119 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['anotherCaller'] as Set
 
         where:
-        label                     | typeName                | inputs                              | message
-        'event already has one'   | 'Button Controller-5.1' | [setButton('1 held'), addButton()]   | 'offers no rule to create for pushed'
-        'no button device yet'    | 'Button Controller-5.1' | []                                  | 'renders no Add Button control'
-        'Add Button disabled'     | 'Button Controller-5.1' | [addButton(true)]                   | 'The native control is disabled'
-        'create button disabled'  | 'Button Controller-5.1' | [setButton('1 pushed', true), addButton()] | 'The native control is disabled'
-        'not a Button Controller' | 'Rule-5.1'              | [addButton()]                       | 'is not an installed Button Controller'
+        label                     | typeName                | state                          | buttons | message
+        'event already has one'   | 'Button Controller-5.1' | [childApps: ['1.pushed': 95L]] | null    | 'Button 1 pushed on controller 60 already has rule 95'
+        'no button device yet'    | 'Button Controller-5.1' | null                           | []      | 'has no buttons. Assign its button device first'
+        'no such button'          | 'Button Controller-5.1' | null                           | [2, 3]  | 'has buttons [2, 3]'
+        'an event taken off it'   | 'Button Controller-5.1' | [removedActs: ['pushed']]      | null    | 'with events [held, doubleTapped, released], not 1 pushed'
+        'not a Button Controller' | 'Rule-5.1'              | null                           | null    | 'is not an installed Button Controller'
+    }
+
+    def 'a rule the controller lists that no longer exists does not block a new one'() {
+        given:
+        controller('Button Controller-5.1', 95L)
+        controllerState.childApps['1.pushed'] = 94L
+        buttonRule(95L)
+
+        expect:
+        createButtonRule().appId == 95L
+    }
+
+    @Unroll
+    def 'a press that makes no Button Rule is a partial failure with its recovery backup: #label'() {
+        given:
+        controller('Button Controller-5.1', makes)
+        if (makes != null) buttonRule(makes, 61L)
+        settingsMap.backupBeforeRuleEdits = true
+        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> [backupKey: 'k1'] }
+
+        when:
+        def result = createButtonRule()
+
+        then:
+        !result.success
+        result.partial
+        result.error.contains('The controller did not make a new Button Rule')
+        result.backup.backupKey == 'k1'
+        result.note.contains("hub_restore_backup(backupKey:'k1')")
+        !result.note.contains('Nothing was changed')
+
+        where:
+        label                        | makes
+        'none appeared'              | null
+        'one under another app'      | 96L
+    }
+
+    def 'a press that fails in transport is a partial failure'() {
+        given:
+        controller()
+        postFailure = { String path, Map body -> throw new IOException('read timed out') }
+
+        when:
+        def result = createButtonRule()
+
+        then:
+        !result.success
+        result.partial
+        result.error.contains('read timed out')
+    }
+
+    def 'a button rule takes its backup before the press'() {
+        given:
+        controller('Button Controller-5.1', 95L)
+        buttonRule(95L)
+        settingsMap.backupBeforeRuleEdits = true
+        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> assert posts.isEmpty(); gets << "backup:${id}".toString(); [backupKey: "k${id}".toString(), reason: reason] }
+
+        when:
+        def result = createButtonRule()
+
+        then:
+        result.success
+        result.backup.backupKey == 'k60'
+        result.backup.reason == 'pre-native-create'
+        gets.indexOf('backup:60') < gets.indexOf('/installedapp/configure/json/60')
+    }
+
+    def 'a controller page error after the press is masked'() {
+        given:
+        controller()
+        pages['/installedapp/configure/json/60'] = erroredPage(60L, 'For input string: "R18SECRETPW"')
+        pages['/installedapp/statusJson/60'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
+        List records = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
+
+        when:
+        def result = createButtonRule()
+
+        then:
+        !result.success
+        result.partial
+        !(JsonOutput.toJson(result) + records).contains('R18SECRETPW')
+    }
+
+    @Unroll
+    def 'a button rule create drops kept forms of its controller, #whose'() {
+        given:
+        controller('Button Controller-5.1', 95L)
+        buttonRule(95L)
+        if (!writes) controllerButtons = []
+        sharedMap('NATIVE_FORM_CONTEXTS')[script._nfCallerKey()] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 60L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 61L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_OVERSIZED')['fourth:caller'] = [appId: 60L, page: 'mainPage', expires: Long.MAX_VALUE]
+
+        when:
+        try { createButtonRule() } catch (IllegalArgumentException refused) { assert !writes }
+
+        then:
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == contexts as Set
+        sharedMap('NATIVE_FORM_OVERSIZED').keySet() == oversized as Set
+
+        where:
+        whose                                   | writes | contexts                         | oversized
+        'every caller\'s once it wrote'         | true   | ['third:caller']                 | []
+        'only its own caller\'s when refused'   | false  | ['other:caller', 'third:caller'] | ['fourth:caller']
     }
 
     // ---------------------------------------------------------------- create and button_rule edge cases
@@ -1151,7 +1477,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [first]
 
         when:
-        def result = create([appType: 'notifier', name: 'Front door'])
+        def result = create([appType: 'Notifications', name: 'Front door'])
 
         then:
         result.success
@@ -1173,7 +1499,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [first]
 
         when:
-        def result = create([appType: 'notifier', name: 'Front door'])
+        def result = create([appType: 'Notifications', name: 'Front door'])
 
         then:
         !result.success
@@ -1191,7 +1517,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [first]
 
         when:
-        def result = create([appType: 'notifier', name: 'Front door'])
+        def result = create([appType: 'Notifications', name: 'Front door'])
 
         then:
         result.committed == false
@@ -1207,7 +1533,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         if (record != null) apps[90L] = record
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
@@ -1233,13 +1559,13 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [page(93L, first + [input('heatSet', 'number', [required: true])], [settings: [therm: ['7': 'Lamp']]])]
 
         when:
-        def result = create([appType: 'thermostat_scheduler', fields: [therm: ['7']]])
+        def result = create([appType: 'Thermostat Schedulers', fields: [therm: ['7']]])
 
         then:
         !result.success
         !result.containsKey('appId')
-        result.error == 'The first page accepted therm, but the page that save rendered needs more before its Done (Complete required native fields before navigating: heatSet). ' +
-            'The new app was removed, so nothing was created; create without therm and finish it with update or form.'
+        result.error == 'The first page accepted therm, but the page that save rendered needs more before its Done (The page refuses to leave until these are fixed: heatSet: required but empty). ' +
+            'The new app was removed, so no Thermostat Scheduler 2.0 was created; create without therm and finish it with update or form.'
         !result.error.contains('another call')
         !result.error.contains('saved')
         deleted == [93]
@@ -1254,7 +1580,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         deleteSilent = true
 
         when:
-        def result = create([appType: 'notifier', name: 'N', fields: [nope: 1]])
+        def result = create([appType: 'Notifications', name: 'N', fields: [nope: 1]])
 
         then:
         !result.success
@@ -1272,7 +1598,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(96L, 48L, 'Group-2.1', [page(96L, inputs), page(96L, inputs, [label: 'Hall group', installed: true, settings: [name: 'Hall group']])])
 
         when:
-        def result = create([appType: 'groups_scenes', name: 'Hall group'])
+        def result = create([appType: 'Groups and Scenes', name: 'Hall group'])
 
         then:
         result.success
@@ -1292,7 +1618,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         childAt(97L, 48L, 'Group-2.1', [page(97L, inputs, opts), page(97L, inputs, opts + [label: 'Porch group', installed: true])])
 
         when:
-        def result = create([appType: 'groups_scenes', name: 'Porch group'])
+        def result = create([appType: 'Groups and Scenes', name: 'Porch group'])
 
         then:
         result.success
@@ -1313,30 +1639,16 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         replies['/installedapp/update/json'] = [page(90L, notifierInputs() + [input('extra', 'text', [required: true])], [settings: [origLabel: 'N']])]
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
         !result.containsKey('appId')
         result.error == 'The hub rendered the first page again instead of accepting its Done, so the app was not installed; the page asks for extra. ' +
-            'The new app was removed, so nothing was created.'
+            'The new app was removed, so no Notifier was created.'
         result.note.contains("hub_set_native_app(operation:'form', appId:40")
         posts*.body*._action_update == ['Done']
         deleted == [90]
-    }
-
-    def 'a cached parent that no longer exists is dropped and the refusal names its type'() {
-        when:
-        def result = create([appType: 'notifier', name: 'N'])
-
-        then:
-        !result.success
-        result.error.contains('The Notifications app recorded for this type no longer exists')
-        result.note.contains('Retry')
-        !atomicStateMap.parentAppIds.containsKey('notifier')
-        atomicStateMap.parentAppIds.rule_machine == 43
-        raws.isEmpty()
-        posts.isEmpty()
     }
 
     def 'a create while another form operation holds the parent is refused before anything is created'() {
@@ -1345,13 +1657,13 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_BUSY')[script._nfKey(40L)] = true
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
         result.error.contains('active form operation')
         raws.isEmpty()
-        gets.isEmpty()
+        gets == ['/hub2/appsList']
         sharedMap('NATIVE_FORM_BUSY')[script._nfKey(40L)]
     }
 
@@ -1364,7 +1676,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/installedapp/configure/json/70'] = page(70L, notifierInputs(), [settings: [origLabel: 'N']])
 
         when:
-        create([appType: 'notifier', name: 'N'])
+        create([appType: 'Notifications', name: 'N'])
 
         then:
         def refusedCreate = thrown(IllegalArgumentException)
@@ -1504,26 +1816,18 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts[1].body._action_update == 'Done'
     }
 
-    @Unroll
-    def 'a parent render that fails drops the cached parent id only when the hub reports the page not found: #label'() {
+    def 'a parent page that cannot be read refuses the create'() {
         given:
-        pages['/installedapp/configure/json/40'] = { -> throw failure }
+        pages['/installedapp/configure/json/40'] = { -> throw new IOException('read timed out') }
 
         when:
-        def result = create([appType: 'notifier', name: 'N'])
+        def result = create([appType: 'Notifications', name: 'N'])
 
         then:
         !result.success
-        atomicStateMap.parentAppIds.containsKey('notifier') == kept
-        result.error.contains(message)
+        result.error.contains('read timed out')
         raws.isEmpty()
         posts.isEmpty()
-
-        where:
-        label                                | failure                                           | kept  | message
-        'a 404 status'                       | new FakeHttpException(404, 'Not Found')           | false | 'The Notifications app recorded for this type no longer exists'
-        'a timeout'                          | new IOException('read timed out')                 | true  | 'read timed out'
-        'a 500 status whose text names 404'  | new FakeHttpException(500, 'upstream /404 page')  | true  | 'upstream /404 page'
     }
 
     @Unroll
@@ -1591,7 +1895,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
-        def result = operation == 'create' ? create([appType: 'notifier', name: 'Front door']) : update(93L, [fields: [logging: true]])
+        def result = operation == 'create' ? create([appType: 'Notifications', name: 'Front door']) : update(93L, [fields: [logging: true]])
 
         then:
         !result.success
@@ -1607,33 +1911,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         'create'  | true
         'update'  | true
         'update'  | false
-    }
-
-    @Unroll
-    def 'a button rule whose page error quotes a stored password is masked, #when the first write'() {
-        given:
-        controller()
-        Map broken = erroredPage(60L, 'For input string: "R18SECRETPW"')
-        pages['/installedapp/configure/json/60'] = posted ? controllerPage([setButton('1 pushed'), addButton()]) : broken
-        replies['/installedapp/update/json'] = [broken]
-        pages['/installedapp/statusJson/60'] = [appSettings: [[name: 'brokerPw', type: 'password', value: 'R18SECRETPW']], appState: []]
-        List records = []
-        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
-
-        then:
-        !result.success
-        (result.partial == true) == posted
-        result.error.contains('***redacted (password)***')
-        !(JsonOutput.toJson(result) + records).contains('R18SECRETPW')
-        records.any { it.level == 'error' && it.extra?.stackTrace }
-
-        where:
-        when     | posted
-        'before' | false
-        'after'  | true
     }
 
     def 'an update page error is masked as far as it can be when App Status cannot be read, and the note says so'() {
@@ -1658,7 +1935,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> records << [level: level, message: message, extra: extra] }
 
         when:
-        def child = create([appType: 'notifier', name: 'N'])
+        def child = create([appType: 'Notifications', name: 'N'])
 
         then: 'the log entry, its stackTrace included, carries no raw value'
         !child.success
@@ -1669,7 +1946,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         when: 'the parent page itself errors, before any child exists'
         gets.clear()
         pages['/installedapp/configure/json/40'] = erroredPage(40L, 'bad http://u:PW77@h.example/')
-        def parent = create([appType: 'notifier', name: 'N'])
+        def parent = create([appType: 'Notifications', name: 'N'])
 
         then:
         parent.error.contains('http://u:***redacted (password)***@h.example/')
@@ -1702,25 +1979,6 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
         gets == ['backup:70', '/installedapp/configure/json/70']
         posts.isEmpty()
-    }
-
-    def 'a button rule takes its backup before the first controller render'() {
-        given:
-        controller()
-        settingsMap.backupBeforeRuleEdits = true
-        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> gets << "backup:${id}".toString(); [backupKey: "k${id}".toString(), reason: reason] }
-        apps[95L] = [id: 95L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Button Rule-5.1'], label: 'B', disabled: false]
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 held'), addButton()])
-        replies['/installedapp/update/json'] = [openedRule(95L)]
-
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'held'])
-
-        then:
-        result.success
-        result.backup.backupKey == 'k60'
-        result.backup.reason == 'pre-native-create'
-        gets.take(2) == ['backup:60', '/installedapp/configure/json/60']
     }
 
     @Unroll
@@ -1921,7 +2179,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         pages['/installedapp/statusJson/97'] = [[installedApp: stale.app], [installedApp: kept.app]]
 
         when:
-        def result = create([appType: 'groups_scenes', name: 'Porch group', fields: ['mode[mode]': ['1']]])
+        def result = create([appType: 'Groups and Scenes', name: 'Porch group', fields: ['mode[mode]': ['1']]])
 
         then:
         !result.success
@@ -1965,7 +2223,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         script.metaClass._responseSizeLimitBytes = { -> 6000 }
 
         when:
-        def result = operation == 'update' ? update(70L, [fields: [(inputs[0].name): 5]]) : create([appType: 'thermostat_scheduler', fields: [(inputs[0].name): 5]])
+        def result = operation == 'update' ? update(70L, [fields: [(inputs[0].name): 5]]) : create([appType: 'Thermostat Schedulers', fields: [(inputs[0].name): 5]])
 
         then:
         result.success
@@ -1983,7 +2241,7 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         sharedMap('NATIVE_FORM_BUSY')[script._nfKey(60L)] = true
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def result = create([controllerId: 60, buttonNumber: 1, event: 'pushed'])
 
         then:
         !result.success
@@ -2044,106 +2302,932 @@ class NativeAppOperationsSpec extends ToolSpecBase {
         posts[0].body['settings[at]'] == '07:30'  // the page shows any other form as an empty input
     }
 
-    private Map pickerPage(List options) {
-        controllerPage([input('newBut', 'enum', [multiple: true, submitOnChange: true, options: options]), input('cancelBtn', 'button', [title: 'Cancel'])])
-    }
-
-    def 'a picker Cancel after which the controller still renders the picker is a partial failure'() {
+    def "hub_delete_native_app refuses this server's own app before the backup (#mode)"() {
         given:
-        controller()
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), pickerPage(['2', '3'])]
-        pages['/installedapp/configure/json/60/mainPage'] = pickerPage(['2', '3'])
-        replies['/installedapp/update/json'] = [pickerPage(['2', '3'])]
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        def backups = []
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> backups << id; [:] }
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        script.toolDeleteNativeApp([appId: '1'] + args)
 
         then:
-        !result.success
-        result.partial
-        result.error.contains('Its Cancel was pressed, but the controller still renders the Add Button picker')
-        !result.note.contains('renders as before')
-        !result.note.contains('Nothing was changed')
-        result.note.contains("hub_set_native_app(operation:'form', appId:60")
+        def ex = thrown(IllegalArgumentException)
+        ex.message == "hub_delete_native_app cannot target the MCP Rule Server app itself. Remove it or clear its state from its page under Apps in the hub's web UI."
+        backups.isEmpty()
+        gets.isEmpty() && raws.isEmpty() && posts.isEmpty()
+
+        where:
+        mode         | args
+        'delete'     | [confirm: true]
+        'force'      | [force: true, confirm: true]
+        'stateOnly'  | [stateOnly: true, confirm: true]
+        'no confirm' | [force: true, confirm: false]
     }
 
-    def 'a picker Cancel after which the controller renders no Add Button is a partial failure'() {
+    def "hub_delete_native_app via dispatch refuses this server's own app (useGateways=#useGateways)"() {
         given:
-        controller()
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), controllerPage([])]
-        pages['/installedapp/configure/json/60/mainPage'] = controllerPage([])
-        replies['/installedapp/update/json'] = [pickerPage(['2', '3'])]
+        settingsMap.useGateways = useGateways
+        settingsMap.enableWrite = true
+        stateMap.lastBackupTimestamp = 1234567890000L
+        def backups = []
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason -> backups << id; [:] }
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        def response = mcpDriver.callTool('hub_delete_native_app', [appId: 1, force: true, confirm: true])
 
         then:
-        !result.success
-        result.partial
-        result.error.contains('Its Cancel was pressed, but the controller no longer renders its Add Button')
-        !result.note.contains('renders as before')
+        response.result.isError == true
+        mcpDriver.parseInner(response).error.toString().contains('cannot target the MCP Rule Server app itself')
+        backups.isEmpty()
+
+        where:
+        useGateways << [true, false]
     }
 
-    def 'a Cancel post that fails during the picker refusal is a partial failure'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = controllerPage([addButton()])
-        replies['/installedapp/update/json'] = [pickerPage(['2', '3'])]
-        postFailure = { String path, Map body -> if (path == '/installedapp/btn' && body.name == 'cancelBtn') throw new IOException('read timed out') }
+    // ---- group, set_type and config: the hub's own app endpoints ----
 
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+    private List jsonPosts = []
+    private List jsonTimeouts = []
 
-        then:
-        !result.success
-        result.partial
-        result.error.contains('read timed out')
-        !result.note.contains('Nothing was changed')
+    // Answers each JSON POST from a queue per path, or from a closure given the body; an exception is thrown.
+    private void hubPosts(Map answers) {
+        jsonPosts = []
+        jsonTimeouts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420, boolean retry = false, Map query = null ->
+            Map sent = new groovy.json.JsonSlurper().parseText(body) as Map
+            jsonPosts << [path: path, body: sent]
+            jsonTimeouts << timeout
+            def answer = answers[path]
+            if (answer instanceof List) answer = answer.size() > 1 ? answer.remove(0) : answer[0]
+            if (answer instanceof Closure) answer = answer.call(sent)
+            if (answer instanceof Exception) throw answer
+            if (answer == null) throw new IllegalStateException("unexpected POST ${path}")
+            new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(answer))
+        }
     }
 
-    def 'a button added without a rule control for the event is a partial failure'() {
-        given:
-        controller()
-        pages['/installedapp/configure/json/60'] = [controllerPage([addButton()]), controllerPage([addButton()])]
-        replies['/installedapp/update/json'] = [pickerPage(['1', '2']), controllerPage([])]
+    private Map run(String operation, Map args, Object appId = null) {
+        script.toolSetNativeApp([operation: operation, args: args, confirm: true] + (appId == null ? [:] : [appId: appId]))
+    }
 
-        when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+    private Map dispatched(Map arguments) {
+        settingsMap.enableWrite = true
+        settingsMap.useGateways = true
+        mcpDriver.parseInner(mcpDriver.callTool('hub_manage_native_rules_and_apps', [tool: 'hub_set_native_app', args: arguments]))
+    }
 
-        then:
-        !result.success
-        result.partial
-        result.error.contains('Button 1 was added, but the controller offers no rule to create for pushed')
-        !result.note.contains('Nothing was changed')
-        posts.find { it.body.containsKey('settings[newBut]') }.body['settings[newBut]'] == '["1"]'
+    private static Map grouping(List groups, List ungrouped = []) {
+        [success: true, message: null, grouping: [parent: [id: 15, name: 'Rule Machine'], groups: groups, ungroupedApps: ungrouped, childCount: 2]]
     }
 
     @Unroll
-    def 'a rule control that opens no new Button Rule is a partial failure with its recovery backup: #label'() {
+    def 'without confirm #operation returns its schema and reaches no hub'() {
+        when:
+        Map result = script.toolSetNativeApp([operation: operation])
+
+        then:
+        result.confirmRequired
+        result.inputSchema.properties.args.properties.keySet() == keys as Set
+        result.inputSchema.properties.args.required == required
+        result.inputSchema.required.contains('appId') == needsAppId
+        result.inputSchema.properties.containsKey('appId')
+        gets.isEmpty()
+
+        where:
+        operation  | keys                 | required      | needsAppId
+        'group'    | ['groups']           | ['groups']    | true
+        'set_type' | ['appTypeId']        | ['appTypeId'] | true
+        'config'   | ['config', 'roomId'] | ['config']    | false
+    }
+
+    def 'set_type is refused for a per-client token before any hub request (confirm=#confirm)'() {
         given:
-        controller()
-        settingsMap.backupBeforeRuleEdits = true
-        script.metaClass._rmBackupBeforeEdit = { Integer id, String reason, String page = null -> [backupKey: 'k1'] }
-        if (other != null) apps[other.id] = other
-        pages['/installedapp/configure/json/60'] = controllerPage([setButton('1 pushed'), addButton()])
-        replies['/installedapp/update/json'] = [other == null ? controllerPage([]) : openedRule(other.id)]
+        script.callerClient = [id: '2', label: 'phone']
 
         when:
-        def result = create([appType: 'button_rule', controllerId: 60, buttonNumber: 1, event: 'pushed'])
+        script.toolSetNativeApp([operation: 'set_type', appId: 23, args: [appTypeId: 175]] + (confirm ? [confirm: true] : [:]))
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'set_type needs the main access token: a per-client token cannot change the code an app runs. Nothing was changed.'
+        [gets, raws, posts].every { it.isEmpty() }
+
+        cleanup:
+        script.callerClient = null
+
+        where:
+        confirm << [false, true]
+    }
+
+    def 'set_type on this server is refused even without confirm'() {
+        when:
+        script.toolSetNativeApp([operation: 'set_type', appId: 1, args: [appTypeId: 175]])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'set_type cannot target the MCP Rule Server app itself'
+    }
+
+    def 'the help lists every operation, and so does the refusal of an unknown one'() {
+        when:
+        List listed = script.toolSetNativeApp([:]).operations
+        script.toolSetNativeApp([operation: 'rename'])
+
+        then:
+        listed == ['create', 'update', 'form', 'group', 'set_type', 'config']
+        def refused = thrown(IllegalArgumentException)
+        refused.message == 'Unknown native app operation; use create, update, form, group, set_type, config'
+    }
+
+    @Unroll
+    def 'a bad argument is refused before any read or write: #label'() {
+        given:
+        hubPosts([:])
+
+        when:
+        script.toolSetNativeApp([operation: operation, args: args, confirm: true] + extra)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        gets.isEmpty()
+        jsonPosts.isEmpty()
+
+        where:
+        label                | operation  | args                                             | extra       || text
+        'groups missing'     | 'group'    | [:]                                              | [appId: 15] || 'Missing required args.groups property'
+        'group key unknown'  | 'group'    | [groups: [[name: 'A', appIds: [], apps: []]]]    | [appId: 15] || 'Unknown args.groups[0] property: apps'
+        'group no appIds'    | 'group'    | [groups: [[name: 'A']]]                          | [appId: 15] || 'Missing required args.groups[0].appIds property'
+        'app id as text'     | 'group'    | [groups: [[name: 'A', appIds: ['16']]]]          | [appId: 15] || 'Invalid args.groups[0].appIds[0]'
+        'group no appId'     | 'group'    | [groups: []]                                     | [:]         || 'appId is required'
+        'type missing'       | 'set_type' | [:]                                              | [appId: 23] || 'Missing required args.appTypeId property'
+        'type as text'       | 'set_type' | [appTypeId: '175']                               | [appId: 23] || 'Invalid args.appTypeId'
+        'config missing'     | 'config'   | [:]                                              | [appId: 19] || 'Missing required args.config property'
+        'config empty'       | 'config'   | [config: [:]]                                    | [appId: 19] || 'config must name at least one setting'
+        'config no target'   | 'config'   | [config: [season: 'off']]                        | [:]         || 'config takes either appId'
+        'config two targets' | 'config'   | [config: [season: 'off'], roomId: 1]             | [appId: 19] || 'config takes either appId'
+    }
+
+    @Unroll
+    def '#operation without a recent backup, on a protected app or on this app reads and writes nothing: #label'() {
+        given:
+        hubPosts([:])
+        if (noBackup) stateMap.lastBackupTimestamp = null
+        settingsMap.protectedAppIds = ['19']
+
+        when:
+        run(operation, args, appId)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        gets.findAll { it != '/hub2/localBackups' }.isEmpty()
+        jsonPosts.isEmpty()
+
+        where:
+        label               | operation  | args                      | appId | noBackup || text
+        'group backup'      | 'group'    | [groups: []]              | 15    | true     || 'BACKUP REQUIRED'
+        'type backup'       | 'set_type' | [appTypeId: 175]          | 23    | true     || 'BACKUP REQUIRED'
+        'config backup'     | 'config'   | [config: [season: 'off']] | 15    | true     || 'BACKUP REQUIRED'
+        'group protected'   | 'group'    | [groups: []]              | 19    | false    || 'App 19 is protected: cannot group the child apps of'
+        'type protected'    | 'set_type' | [appTypeId: 175]          | 19    | false    || 'App 19 is protected: cannot change the type of'
+        'config protected'  | 'config'   | [config: [season: 'off']] | 19    | false    || 'App 19 is protected: cannot edit'
+        'type of this app'  | 'set_type' | [appTypeId: 175]          | 1     | false    || 'set_type cannot target the MCP Rule Server app itself'
+    }
+
+    @Unroll
+    def 'group replaces the whole list and returns the groups before and after (dispatch=#viaDispatch)'() {
+        given:
+        pages['/installedapp/grouping/15'] = grouping([[id: 1, name: 'Lights', apps: [[id: 16, name: 'G one']]], [id: 2, name: 'Old', apps: []]], [[id: 17, name: 'G two']])
+        hubPosts(['/installedapp/grouping/15': grouping([[id: 1, name: 'Lights', apps: [[id: 17, name: 'G two'], [id: 16, name: 'G one']]], [id: 3, name: 'New', apps: []]])])
+        Map args = [groups: [[id: 1, name: 'Lights', appIds: [16, 17]], [name: 'New', appIds: []]]]
+
+        when:
+        Map result = viaDispatch ? dispatched([operation: 'group', appId: 15, args: args, confirm: true]) : run('group', args, 15)
+
+        then:
+        result.success
+        result.groups == [[id: 1, name: 'Lights', appIds: [17, 16]], [id: 3, name: 'New', appIds: []]]
+        result.previousGroups == [[id: 1, name: 'Lights', appIds: [16]], [id: 2, name: 'Old', appIds: []]]
+        jsonPosts == [[path: '/installedapp/grouping/15', body: [groups: [[id: 1, name: 'Lights', appIds: [16, 17]], [id: null, name: 'New', appIds: []]]]]]
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    @Unroll
+    def 'the hub refusal of a group list is relayed: #message'() {
+        given:
+        pages['/installedapp/grouping/15'] = grouping([])
+        hubPosts(['/installedapp/grouping/15': [success: false, message: message]])
+
+        when:
+        Map result = run('group', [groups: [[name: 'Lights', appIds: [16]]]], 15)
+
+        then:
+        !result.success
+        !result.partial
+        result.error == "The hub refused the groups: ${message}"
+        result.note.startsWith('Nothing was changed.')
+
+        where:
+        message << ['App is not a direct child of this parent', 'An app can only appear in one group', 'Every group needs a name',
+                    'App collection does not belong to this parent', 'Invalid child app id']
+    }
+
+    def 'a group call for an app the hub does not have relays that and posts nothing'() {
+        given:
+        pages['/installedapp/grouping/999'] = [success: false, message: 'Installed app not found']
+        hubPosts([:])
+
+        when:
+        Map result = run('group', [groups: []], 999)
+
+        then:
+        !result.success
+        result.error == 'The child-app groups of app 999 could not be read: Installed app not found'
+        jsonPosts.isEmpty()
+    }
+
+    @Unroll
+    def 'a group save that is not confirmed fails: #label'() {
+        given:
+        pages['/installedapp/grouping/15'] = grouping([])
+        hubPosts(['/installedapp/grouping/15': answer])
+
+        when:
+        Map result = run('group', [groups: [[name: 'Lights', appIds: [16]]]], 15)
 
         then:
         !result.success
         result.partial
-        result.error.contains('The controller did not open a new Button Rule')
-        result.backup.backupKey == 'k1'
-        result.note.contains("hub_restore_backup(backupKey:'k1')")
-        !result.note.contains('Nothing was changed')
-        result.openedAppId == (other == null ? null : other.id)
-        result.containsKey('openedAppId') == (other != null)
+        result.previousGroups == []
+        result.error.contains(text)
 
         where:
-        label                   | other
-        'no app opened'         | null
-        'another app type'      | [id: 96L, parentAppId: 60L, appType: [namespace: 'hubitat', name: 'Notifier'], label: 'N', disabled: false]
+        label         | answer                                                                 || text
+        'lost reply'  | new RuntimeException('Read timed out')                                 || 'got no usable answer: Read timed out'
+        'other apps'  | grouping([[id: 1, name: 'Lights', apps: []]])                          || 'saved other groups for app 15'
+        'other name'  | grouping([[id: 1, name: 'Light', apps: [[id: 16, name: 'G one']]]])    || 'saved other groups for app 15'
+        'extra group' | grouping([[id: 1, name: 'Lights', apps: [[id: 16]]], [id: 2, name: 'B', apps: []]]) || 'saved other groups for app 15'
+    }
+
+    // The hub's status read of an app it does not have.
+    private void noSuchApp(Integer id) {
+        pages["/installedapp/statusJson/${id}".toString()] = { throw new HubHttpException(404, 'Not Found', HubHttpException.NO_APP) }
+    }
+
+    @Unroll
+    def '#operation of an app the hub does not have returns the hub message with the hint'() {
+        given:
+        typeHub()
+        noSuchApp(99)
+
+        when:
+        run(operation, args, 99)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message == "App 99 not found: This app could not be found. Refresh the Apps list and try again. Nothing was changed. List the installed apps with hub_list_apps(scope='instances')."
+        jsonPosts.isEmpty()
+
+        where:
+        operation  | args
+        'update'   | [fields: [a: 1]]
+        'set_type' | [appTypeId: 175]
+        'form'     | [steps: [[kind: 'open']]]
+    }
+
+    @Unroll
+    def 'the reason of a refused hub request is its message, never page markup (#body)'() {
+        expect:
+        script._hubErrorMessage(new HubHttpException(500, 'Error', body)) == reason
+
+        where:
+        body                                                    || reason
+        HubHttpException.NO_APP                                 || 'This app could not be found. Refresh the Apps list and try again.'
+        'busy'                                                  || 'busy'
+        '<html><h2>HTTP ERROR 500 java.lang.Error</h2></html>'  || 'HTTP ERROR 500 java.lang.Error'
+        '<html><h2>Sign in</h2></html>'                         || 'status code: 500, reason phrase: Error'
+    }
+
+    // Two user app types; app 23 runs type 174 until the hub reads the stored type again on a code save.
+    private Map typeHub(Map opts = [:]) {
+        Map hub = [stored: 174L, live: 174L, saves: []]
+        Map names = [174L: 'NA561 A', 175L: opts.targetName ?: 'NA561 B']
+        pages['/hub2/userAppTypes'] = { ->
+            [[id: 2, name: 'MCP Rule Server', namespace: 'mcp', usedBy: [[id: 1, name: 'MCP']]]] + names.collect { id, name ->
+                [id: id, name: name, namespace: id == 174L ? 'e2e' : 'fork', usedBy: hub.stored == id ? [[id: 23, name: name]] : []]
+            }
+        }
+        pages['/installedapp/json/23'] = { -> [id: 23, name: '', type: names[hub.live], disabled: false, user: true] }
+        pages['/installedapp/configure/json/23'] = { -> [app: [id: 23, appTypeId: hub.live]] }
+        pages['/hub/advanced/setAppType/23/175'] = { -> hub.stored = 175L; 'done' }
+        pages['/app/ajax/code'] = [id: 175, version: 4, source: 'definition(name: "NA561 B")', status: 'success']
+        hubPosts(['/app/saveOrUpdateJson': { Map body -> hub.saves << body; hub.live = hub.stored; [success: true, id: 175, message: '', version: 5] }])
+        hub
+    }
+
+    @Unroll
+    def 'set_type stores the type, saves its unchanged code and succeeds only once the app reads as it (dispatch=#viaDispatch)'() {
+        given:
+        Map hub = typeHub()
+
+        when:
+        Map result = viaDispatch ? dispatched([operation: 'set_type', appId: 23, args: [appTypeId: 175], confirm: true]) : run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success
+        result.type == 'NA561 B'
+        result.previousType == 'NA561 A'
+        result.previousTypeId == 174
+        result.note.contains("updated() has not run")
+        gets.count('/hub/advanced/setAppType/23/175') == 1
+        hub.saves == [[id: 175, source: 'definition(name: "NA561 B")', version: 4]]
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    def 'types that share a name are told apart by the type id the app page carries'() {
+        given:
+        typeHub(targetName: 'NA561 A')
+
+        when:
+        Map moved = run('set_type', [appTypeId: 175], 23)
+        Map again = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        moved.success && moved.changed == null
+        again.success && again.changed == false
+
+        and: 'a repeat after a lost answer still says what to move back to'
+        [moved, again].every { it.previousType == 'NA561 A' && it.previousTypeId == 174 }
+        gets.count('/hub/advanced/setAppType/23/175') == 1
+    }
+
+    def 'an app that already has the type is left alone'() {
+        given:
+        Map hub = typeHub()
+        hub.stored = hub.live = 175L
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success && result.changed == false
+        result.note == 'App 23 already has this type; nothing was changed.'
+        !gets.contains('/hub/advanced/setAppType/23/175')
+        jsonPosts.isEmpty()
+    }
+
+    def 'a third type sent while a change is not in effect still names the type the app runs'() {
+        given: 'the hub stored 176 and runs 174'
+        Map hub = typeHub()
+        hub.stored = 176L
+        Closure listed = pages['/hub2/userAppTypes']
+        pages['/hub2/userAppTypes'] = { -> listed() + [[id: 176, name: 'NA561 C', namespace: 'other', usedBy: hub.stored == 176L ? [[id: 23, name: 'x']] : []]] }
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success && result.previousType == 'NA561 A' && result.previousTypeId == 174
+    }
+
+    def 'the old type of a pending change is the one the app runs, also when both types share its name'() {
+        given: 'the hub stored 176 and runs 174, both named the same'
+        Map hub = typeHub()
+        hub.stored = 176L
+        Closure listed = pages['/hub2/userAppTypes']
+        pages['/hub2/userAppTypes'] = { -> listed() + [[id: 176, name: 'NA561 A', namespace: 'fork', usedBy: hub.stored == 176L ? [[id: 23, name: 'x']] : []]] }
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success && result.previousType == 'NA561 A' && result.previousTypeId == 174
+    }
+
+    @Unroll
+    def 'a retry names the old type the first call could not tell apart (still unknown: #unknown)'() {
+        given: 'two types named as the old one, and a first call that can neither read the page nor save the code'
+        Map hub = typeHub()
+        Closure listed = pages['/hub2/userAppTypes']
+        pages['/hub2/userAppTypes'] = { -> listed() + [[id: 176, name: 'NA561 A', namespace: 'third', usedBy: []]] }
+        def page = pages['/installedapp/configure/json/23']
+        pages['/installedapp/configure/json/23'] = { -> throw new RuntimeException('Read timed out') }
+        hubPosts(['/app/saveOrUpdateJson': { Map body -> [success: false, message: 'busy'] }])
+
+        when:
+        Map first = run('set_type', [appTypeId: 175], 23)
+        if (!unknown) pages['/installedapp/configure/json/23'] = page
+        hubPosts(['/app/saveOrUpdateJson': { Map body -> hub.live = hub.stored; [success: true, id: 175, message: '', version: 5] }])
+        Map retry = run('set_type', [appTypeId: 175], 23)
+        Map again = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        first.partial && first.previousType == 'NA561 A' && first.previousTypeId == null
+        retry.success && again.success && again.changed == false
+        [retry, again].every { it.previousType == 'NA561 A' && it.previousTypeId == (unknown ? null : 174) && it.containsKey('previousTypeId') == !unknown }
+
+        where:
+        unknown << [false, true]
+    }
+
+    def 'a refused type change keeps the record of the last one that landed'() {
+        given:
+        typeHub()
+        run('set_type', [appTypeId: 175], 23)
+        pages['/hub/advanced/setAppType/23/176'] = 'App type 176 not found'
+
+        when:
+        Map refused = run('set_type', [appTypeId: 176], 23)
+        Map again = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        !refused.success
+        again.changed == false && again.previousTypeId == 174
+    }
+
+    @Unroll
+    def 'a stored type that is not in effect is finished without sending the change again (old name shared=#shared)'() {
+        given:
+        Map hub = typeHub()
+        hub.stored = 175L
+        if (shared) {
+            Closure listed = pages['/hub2/userAppTypes']
+            pages['/hub2/userAppTypes'] = { -> listed() + [[id: 176, name: 'NA561 A', namespace: 'other', usedBy: []]] }
+        }
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then: 'the old type is the one the app runs, also when another type has its name'
+        result.success && result.type == 'NA561 B' && result.previousType == 'NA561 A'
+        result.previousTypeId == 174
+        !gets.contains('/hub/advanced/setAppType/23/175')
+        hub.saves.size() == 1
+
+        where:
+        shared << [false, true]
+    }
+
+    @Unroll
+    def 'the hub refusal of a type change is relayed: #answer'() {
+        given:
+        Map hub = typeHub()
+        pages['/hub/advanced/setAppType/23/175'] = answer
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        !result.success && !result.partial
+        result.error == "The hub refused the type change: ${answer}"
+        hub.saves.isEmpty()
+
+        where:
+        answer << ['App 23 not found', 'App type 175 not found', 'App type 175 is not a user app type']
+    }
+
+    @Unroll
+    def 'set_type refuses before it sends the change: #label'() {
+        given:
+        typeHub()
+        if (record) pages["/installedapp/json/${appId}".toString()] = record
+        if (noTypes) pages['/hub2/userAppTypes'] = []
+        noSuchApp(99)
+
+        when:
+        run('set_type', [appTypeId: typeId], appId)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        !gets.any { it.startsWith('/hub/advanced/') }
+        jsonPosts.isEmpty()
+
+        where:
+        label                | appId | typeId | record                                                   | noTypes || text
+        'a built-in app'     | 16    | 175    | [id: 16, name: 'G one', type: 'Rule-5.1', disabled: false, user: false] | false || 'App 16 is a built-in app (Rule-5.1); only a user app can change its type'
+        'this server type'   | 23    | 2      | null                                                     | false   || "appTypeId 2 is the MCP Rule Server's own app type"
+        'own type unknown'   | 23    | 175    | null                                                     | true    || "this server's own app type could not be read"
+        'no such app'        | 99    | 175    | null                                                     | false   || "App 99 not found: This app could not be found. Refresh the Apps list and try again. Nothing was changed. List the installed apps with hub_list_apps(scope='instances')."
+    }
+
+    def 'set_type is refused while hub_update_app is disabled, before the type is stored'() {
+        given:
+        typeHub()
+        script.metaClass.getEffectiveDisabledTools = { -> ['hub_update_app'] as Set }
+
+        when:
+        run('set_type', [appTypeId: 175], 23)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains('needs hub_update_app, and that tool is disabled')
+        !gets.any { it.startsWith('/hub/advanced/') }
+        jsonPosts.isEmpty()
+    }
+
+    @Unroll
+    def 'a type change whose later step fails is partial and says how to finish: #label'() {
+        given:
+        Map hub = typeHub()
+        if (label == 'not listed') pages['/hub/advanced/setAppType/23/175'] = 'done'
+        if (label == 'save refused') hubPosts(['/app/saveOrUpdateJson': [success: false, message: 'compile failed']])
+        if (label == 'still old') hubPosts(['/app/saveOrUpdateJson': [success: true, id: 175]])
+        if (label == 'empty, stored') pages['/hub/advanced/setAppType/23/175'] = { -> hub.stored = 175L; '' }
+        if (label == 'empty, unread') pages['/hub/advanced/setAppType/23/175'] = { -> pages['/hub2/userAppTypes'] = [oops: true]; '' }
+        if (label == 'no answer') pages['/hub/advanced/setAppType/23/175'] = { -> throw new RuntimeException('Read timed out') }
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        !result.success
+        result.partial
+        result.previousType == 'NA561 A'
+        result.error.contains(text)
+        result.note.contains('Call set_type again with the same arguments')
+
+        where:
+        label          || text
+        'not listed'   || 'does not show the app under type 175'
+        'save refused' || "saving the type's code again failed: compile failed"
+        'still old'    || 'the hub still runs the app as NA561 A'
+        'no answer'    || 'The hub gave no usable answer to the type change: Read timed out'
+        'empty, stored' || 'The hub gave no usable answer to the type change'
+        'empty, unread' || 'The hub gave no usable answer to the type change'
+    }
+
+    def 'an unreadable app whose id holds 404 is not called missing'() {
+        given:
+        typeHub()
+        pages['/installedapp/json/1404'] = ''
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 1404)
+
+        then:
+        !result.success && !result.partial
+        result.error == "App 1404 and its type could not be read: the hub's answer from /installedapp/json/1404 was empty"
+    }
+
+    private static Map climateDocument() {
+        [version: 1, unit: 'F', season: 'off', areas: [[id: 'house', name: 'House', scheduleId: 'home', thermostats: [], limits: [enabled: false, heatMax: 68]]], schedules: [], fanGroups: []]
+    }
+
+    private void climateHub(Object answer = null) {
+        pages['/app/climateSchedulerJson/19'] = [document: climateDocument(), revision: 4, status: [errors: []]]
+        hubPosts(['/app/climateSchedulerJson/19': answer ?: { Map body -> [success: true, document: body.document, revision: 5, status: [errors: []]] }])
+    }
+
+    @Unroll
+    def 'config merges the supplied keys into the Climate Scheduler document at its revision (dispatch=#viaDispatch)'() {
+        given:
+        climateHub()
+        Map config = [season: 'heat', areas: []]
+
+        when:
+        Map result = viaDispatch ? dispatched([operation: 'config', appId: 19, args: [config: config], confirm: true]) : run('config', [config: config], 19)
+
+        then:
+        result.success
+        result.configApplied == ['season', 'areas']
+        result.previousConfig == [season: 'off', areas: climateDocument().areas]
+        result.revision == 5
+        jsonPosts == [[path: '/app/climateSchedulerJson/19', body: [document: climateDocument() + config, revision: 4]]]
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    @Unroll
+    def 'the Climate Scheduler refusal is relayed: #errors'() {
+        given:
+        climateHub([success: false, errors: errors])
+
+        when:
+        Map result = run('config', [config: [season: 'bananas']], 19)
+
+        then:
+        !result.success && !result.partial
+        result.error == "The hub refused the settings: ${errors.join(' ')}"
+        result.note.startsWith('Nothing was changed.')
+
+        where:
+        errors << [['Settings changed. Reload before saving.'], ['Configuration must be an object under 100 KB.'], ['Invalid version, temperature unit, or season.'],
+                   ['Thermostat 99999 is missing or does not support the selected controls.']]
+    }
+
+    @Unroll
+    def 'config refuses #label before it writes'() {
+        given:
+        climateHub()
+        pages['/app/climateSchedulerJson/16'] = [success: false, message: 'Climate scheduler not found']
+
+        when:
+        run('config', [config: config], appId)
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        jsonPosts.isEmpty()
+
+        where:
+        label                          | appId | config                      || text
+        'a key the document lacks'     | 19    | [bogus: 1, season: 'off']   || 'Unknown config key: bogus. Valid: version, unit, season, areas, schedules, fanGroups.'
+        'an app that is no scheduler'  | 16    | [season: 'off']             || "App 16 has no config to write: the hub answered 'Climate scheduler not found'"
+    }
+
+    @Unroll
+    def 'a Climate Scheduler save that did not land as sent is partial: #label'() {
+        given:
+        climateHub(answer)
+
+        when:
+        Map result = run('config', [config: [season: 'heat', unit: 'C']], 19)
+
+        then:
+        !result.success && result.partial
+        result.configNotLanded == lost
+        result.previousConfig == [season: 'off', unit: 'F']
+        result.error.contains(text)
+
+        where:
+        label        | answer                                                                                  || lost       | text
+        'one key'    | [success: true, document: climateDocument() + [unit: 'C'], revision: 5]                  || ['season'] | 'but not as sent: season'
+        'lost reply' | new RuntimeException('Read timed out')                                                  || null       | 'got no usable answer: Read timed out'
+    }
+
+    // Room Occupancy Lighting: turning it on answers HTTP 500 yet lands.
+    private List roomBackups = []
+
+    private Map roomHub(Map opts = [:]) {
+        Map hub = [config: opts.on ? [enabled: true, appId: 25, roomId: 1] : [:]]
+        script.metaClass.getRooms = { -> [[id: 1, name: 'NA561 room', deviceIds: []]] }
+        pages['/hub2/appsList'] = [apps: [[id: 24, data: [id: 24, name: 'Room Occupancy Lighting Parent', type: 'Room Occupancy Lighting Parent'], children: []]]]
+        pages['/app/roomOccupancyLighting/1/config'] = { -> [success: true, message: '', config: hub.config] }
+        script.metaClass._rmBackupRuleSnapshot = { Integer id, String reason ->
+            if (opts.noBackup) throw opts.noBackup
+            roomBackups << [id: id, reason: reason, postsBefore: jsonPosts.size()]
+            [backupKey: 'rm-rule_25_a']
+        }
+        hubPosts(['/app/roomOccupancyLighting/1/config': { Map body ->
+            if (opts.dead) return [success: false, message: opts.dead]
+            hub.config = body.enabled ? [enabled: true, appId: 25, roomId: 1] : [:]
+            opts.noAnswer ? new IOException('Read timed out') : body.enabled ? new HubHttpException(500, 'java.lang.StackOverflowError', '<html>\n<head>\n<title>Error 500 java.lang.StackOverflowError</title>\n</head>\n<body><h2>HTTP ERROR 500 java.lang.StackOverflowError</h2>\n<table>\n<tr><th>STATUS:</th><td>500</td></tr>\n</table>\n</body>\n</html>\n') : [success: true, message: '', config: [:]]
+        }])
+        hub
+    }
+
+    @Unroll
+    def 'config turns Room Occupancy Lighting on though the hub answers HTTP 500 (dispatch=#viaDispatch)'() {
+        given:
+        roomHub()
+        Map args = [roomId: 1, config: [enabled: true]]
+
+        when:
+        Map result = viaDispatch ? dispatched([operation: 'config', args: args, confirm: true]) : run('config', args)
+
+        then:
+        result.success && result.enabled == true
+        result.roomId == '1' && result.appId == 25
+        result.hubMessage == 'HTTP ERROR 500 java.lang.StackOverflowError'
+        result.note == "Room Occupancy Lighting is on in room 1. The hub answered the switch with an error (hubMessage), but the room reads back as on. Read its settings with hub_get_app_config(appId=25) and change them with hub_set_native_app(operation:'update', appId:25)."
+        jsonPosts*.body == [[enabled: true]]
+
+        where:
+        viaDispatch << [false, true]
+    }
+
+    @Unroll
+    def 'a room switched without an answer is not said to have one (on=#on)'() {
+        given:
+        roomHub(on: !on, noAnswer: true)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: on]])
+
+        then:
+        result.success && result.enabled == on && !result.containsKey('hubMessage')
+        result.note.startsWith("Room Occupancy Lighting is ${on ? 'on' : 'off'} in room 1. The request failed: Read timed out, but the room reads back as ${on ? 'on' : 'off'}.")
+
+        where:
+        on << [true, false]
+    }
+
+    def 'enabled false turns the room off after its settings are backed up'() {
+        given:
+        roomHub(on: true)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: false]])
+
+        then:
+        result.success && result.enabled == false && !result.containsKey('appId') && !result.containsKey('hubMessage')
+        jsonPosts*.body == [[enabled: false]]
+        result.backup.backupKey == 'rm-rule_25_a'
+        roomBackups == [[id: 25, reason: 'pre-delete', postsBefore: 0]]
+    }
+
+    @Unroll
+    def 'a switch that did not land is never claimed (on=#on)'() {
+        given:
+        roomHub(on: !on, dead: 'busy')
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: on]])
+
+        then:
+        !result.success && result.hubMessage == 'busy'
+        result.error == "Room Occupancy Lighting is still ${on ? 'off' : 'on'} in room 1. The hub answered: busy.".toString()
+
+        where:
+        on << [true, false]
+    }
+
+    @Unroll
+    def 'a room that cannot be read says what was sent (after the switch=#sent)'() {
+        given:
+        roomHub()
+        def page = pages['/app/roomOccupancyLighting/1/config']
+        pages['/app/roomOccupancyLighting/1/config'] = { -> if (jsonPosts.size() == sent) throw new RuntimeException('Read timed out'); page.call() }
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: true]])
+
+        then:
+        !result.success && result.partial == partial
+        result.error.contains(text)
+        jsonPosts.size() == sent
+
+        where:
+        sent || partial | text
+        0    || null    | 'could not be read: Read timed out'
+        1    || true    | 'The request to turn it on was sent, but reading the room back failed: Read timed out. The hub answered: HTTP ERROR 500 java.lang.StackOverflowError.'
+    }
+
+    @Unroll
+    def 'a room already #word is left alone'() {
+        given:
+        roomHub(on: on)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: on]])
+
+        then:
+        result.success && result.changed == false && result.appId == (on ? 25 : null)
+        result.note.startsWith("Room Occupancy Lighting is already ${word} in room 1; nothing was changed.")
+        jsonPosts.isEmpty()
+
+        where:
+        on << [true, false]
+        word = on ? 'on' : 'off'
+    }
+
+    @Unroll
+    def 'a Room Occupancy Lighting change is refused before any write: #label'() {
+        given:
+        Map hub = roomHub(on: on)
+        if (label == 'disabled') hub.config = hub.config + [enabled: false]
+        settingsMap.protectedAppIds = guarded
+
+        when:
+        run('config', [roomId: roomId, config: config])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.contains(text)
+        jsonPosts.isEmpty()
+
+        where:
+        label              | on    | roomId | guarded | config                          || text
+        'no such room'     | true  | 7      | []      | [enabled: true]                 || "No room has id '7'"
+        'enabled as text'  | true  | 1      | []      | [enabled: 'yes']                || 'config takes enabled, true or false, and nothing else'
+        'a setting'        | true  | 1      | []      | [targetLevel: 40]               || "change the settings with operation:'update'"
+        'off and a setting' | true | 1      | []      | [enabled: false, logging: true] || 'config takes enabled, true or false, and nothing else'
+        'protected child'  | true  | 1      | ['25']  | [enabled: false]                || 'App 25 is protected: cannot delete'
+        'protected parent' | false | 1      | ['24']  | [enabled: true]                 || 'App 24 is protected: cannot create a child app under'
+        'disabled'         | true  | 1      | []      | [enabled: true]                 || 'Room Occupancy Lighting app 25 of room 1 is disabled. Nothing was changed. Enable it with hub_set_app_disabled(appId=25, disabled=false)'
+    }
+
+    @Unroll
+    def 'a room whose settings cannot be backed up is not turned off: #label'() {
+        given:
+        roomHub(on: true, noBackup: failure)
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: false]])
+
+        then:
+        !result.success && !result.partial
+        result.error.contains(error)
+        result.note.startsWith('Nothing was changed')
+        !result.containsKey('backup')
+        jsonPosts.isEmpty()
+
+        where:
+        label              | failure                                                                    || error
+        'settings unread'  | new IllegalStateException('App 25: its settings could not be read')         || 'was not turned off, because its settings could not be backed up: App 25: its settings could not be read'
+        'file not written' | new IllegalArgumentException("Cannot save backup file 'x' for rule/app 25") || "could not be backed up: Cannot save backup file 'x'"
+        'index unreadable' | new IllegalStateException('Backup index unavailable: timed out')           || 'Backup index unavailable: timed out'
+    }
+
+    def 'an oversized config reply drops previousConfig, not the result'() {
+        given:
+        climateHub()
+        pages['/app/climateSchedulerJson/19'].document.areas = [[id: 'x' * 130000]]
+
+        when:
+        Map result = run('config', [config: [areas: []]], 19)
+
+        then:
+        result.success && result.configApplied == ['areas']
+        !result.containsKey('previousConfig')
+        result.note == 'previousConfig was left out to fit the response limit.'
+    }
+
+    def 'an unreadable app list stops turning a room on, since Protected apps cannot be checked'() {
+        given:
+        roomHub()
+        pages['/hub2/appsList'] = [oops: true]
+
+        when:
+        Map result = run('config', [roomId: 1, config: [enabled: true]])
+
+        then:
+        !result.success && !result.partial
+        result.error.contains('Protected apps could not be checked')
+        jsonPosts.isEmpty()
+    }
+
+    @Unroll
+    def 'turning a room off needs hub_delete_native_app: #label'() {
+        given:
+        roomHub(on: true)
+        if (label == 'override') settingsMap.disabled_tools = ['hub_delete_native_app']
+        else script.callerClient = [id: '2', label: 'phone']
+
+        when:
+        run('config', [roomId: 1, config: [enabled: false]])
+
+        then:
+        def refused = thrown(IllegalArgumentException)
+        refused.message.startsWith('Turning Room Occupancy Lighting off deletes its app, which needs hub_delete_native_app.')
+        refused.message.contains(text)
+        jsonPosts.isEmpty()
+
+        cleanup:
+        settingsMap.remove('disabled_tools')
+        script.callerClient = null
+
+        where:
+        label      || text
+        'override' || 'disabled in Advanced settings'
+        'client'   || "is not enabled for client 'phone'"
+    }
+
+    @Unroll
+    def 'a stored value counts as landed only when it says the same: #label'() {
+        given:
+        Map saved = climateDocument() + [areas: held]
+        pages['/app/climateSchedulerJson/19'] = [document: climateDocument(), revision: 4, status: [:]]
+        hubPosts(['/app/climateSchedulerJson/19': [success: true, document: saved, revision: 5]])
+
+        expect:
+        run('config', [config: [areas: sent]], 19).success == lands
+
+        where:
+        label             | sent                                       | held                                       || lands
+        'keys reordered'  | [[id: 'a', limits: [low: 1, high: 2]]]     | [[limits: [high: 2, low: 1], id: 'a']]     || true
+        'number as text'  | [[id: 'a', limits: [low: 1.0]]]            | [[id: 'a', limits: [low: 1]]]              || true
+        'ids reordered'   | [[id: 'a', devices: [9, 3]]]               | [[id: 'a', devices: ['3', '9']]]           || true
+        'null left out'   | [[id: 'a', note: null]]                    | [[id: 'a']]                                || true
+        'nested change'   | [[id: 'a', limits: [low: 1]]]              | [[id: 'a', limits: [low: 2]]]              || false
+        'areas reordered' | [[id: 'a'], [id: 'b']]                     | [[id: 'b'], [id: 'a']]                     || false
+    }
+
+    @Unroll
+    def 'a type change drops every cached form of the app (save fails=#fails)'() {
+        given:
+        typeHub()
+        if (fails) hubPosts(['/app/saveOrUpdateJson': [success: false, message: 'compile failed']])
+        sharedMap('NATIVE_FORM_CONTEXTS')['other:caller'] = [appId: 23L, page: [name: 'mainPage']]
+        sharedMap('NATIVE_FORM_CONTEXTS')['third:caller'] = [appId: 71L, page: [name: 'mainPage']]
+
+        when:
+        Map result = run('set_type', [appTypeId: 175], 23)
+
+        then:
+        result.success == !fails
+        sharedMap('NATIVE_FORM_CONTEXTS').keySet() == ['third:caller'] as Set
+
+        where:
+        fails << [false, true]
     }
 }

@@ -89,6 +89,12 @@ abstract class HarnessSpec extends Specification {
     // directly to AppExecutor, so a script metaClass override does not reliably
     // intercept compiled peer instances.
     protected static final java.util.concurrent.atomic.AtomicReference PAUSE_EXECUTION_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
+    // Optional sendLocationEvent seam, for the same reason: a spec assigns a closure taking the event Map.
+    protected static final java.util.concurrent.atomic.AtomicReference SEND_LOCATION_EVENT_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
+    // Optional getLocationEventsSince seam: a closure taking the argument list and returning events, newest first.
+    protected static final java.util.concurrent.atomic.AtomicReference LOCATION_EVENTS_SINCE_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
+    // Optional getLocationVariableValues seam: a closure taking the variable's name.
+    protected static final java.util.concurrent.atomic.AtomicReference LOCATION_VARIABLE_VALUES_OVERRIDE = new java.util.concurrent.atomic.AtomicReference(null)
     // One holder per scheduling API: the closure sees only the argument list, so a
     // single shared holder would let a runIn override swallow runInMillis schedules
     // (and vice versa) and a delay-unit regression would pass unnoticed.
@@ -118,6 +124,9 @@ abstract class HarnessSpec extends Specification {
     // CURRENT_FEATURE at invocation time.
     protected def mockChildAppForCreate
     protected Closure mockChildDeviceLifecycle
+
+    // Parsed once per JVM from the vendored main.js.
+    private static Map uiPageRules
 
     def setupSpec() {
         appExecutor = buildAppExecutorMock()
@@ -184,11 +193,21 @@ abstract class HarnessSpec extends Specification {
             def ov = PAUSE_EXECUTION_OVERRIDE.get()
             if (ov != null) ov.call(args[0] as Long)
         }
+        mock.getLocationEventsSince(*_) >> { args ->
+            def ov = LOCATION_EVENTS_SINCE_OVERRIDE.get()
+            return ov != null ? ov.call(args as List) : []
+        }
+        mock.getLocationVariableValues(_) >> { args -> LOCATION_VARIABLE_VALUES_OVERRIDE.get()?.call(args[0]) }
+        mock.sendLocationEvent(_) >> { args ->
+            def ov = SEND_LOCATION_EVENT_OVERRIDE.get()
+            if (ov != null) ov.call(args[0] as Map)
+        }
         // HubitatCI's own dynamicPage returns null, so the app's page methods run against these.
         def pages = new PageDsl()
         mock.dynamicPage(_, _) >> { args -> pages.dynamicPage(args[0] as Map, args[1] as Closure) }
         mock.section(*_) >> { args -> pages.section(args as List) }
         mock.input(*_) >> { args -> pages.input(args as List) }
+        mock.paragraph(*_) >> { args -> pages.paragraph(args as List) }
         // Attached HERE with the other permanent stubs: one added from a later setupSpec does
         // not reliably take, and runIn is an AppExecutor method, so a script.metaClass override
         // never intercepts it.
@@ -339,6 +358,9 @@ abstract class HarnessSpec extends Specification {
         mcpDriver.reset()
         NOW_OVERRIDE.set(null)
         PAUSE_EXECUTION_OVERRIDE.set(null)
+        SEND_LOCATION_EVENT_OVERRIDE.set(null)
+        LOCATION_EVENTS_SINCE_OVERRIDE.set(null)
+        LOCATION_VARIABLE_VALUES_OVERRIDE.set(null)
         RUN_IN_OVERRIDE.set(null)
         RUN_IN_MILLIS_OVERRIDE.set(null)
         // Drop per-test metaClass writes from previous features before
@@ -417,6 +439,9 @@ abstract class HarnessSpec extends Specification {
         CURRENT_FEATURE = null
         NOW_OVERRIDE.set(null)
         PAUSE_EXECUTION_OVERRIDE.set(null)
+        SEND_LOCATION_EVENT_OVERRIDE.set(null)
+        LOCATION_EVENTS_SINCE_OVERRIDE.set(null)
+        LOCATION_VARIABLE_VALUES_OVERRIDE.set(null)
         RUN_IN_OVERRIDE.set(null)
         RUN_IN_MILLIS_OVERRIDE.set(null)
     }
@@ -501,9 +526,26 @@ abstract class HarnessSpec extends Specification {
             }
             target.metaClass._writeItemBackupIndexStore = { String json -> storeRef.json = json }
         }
-        // A backup's App Cloner export drives a whole cloner session; specs about it opt in by
+        // A backup's export needs the hub's own export call; specs about it opt in by
         // overriding this.
         target.metaClass._rmNativeExportForBackup = { Integer appId -> [error: "not exported in the test harness"] }
+        // The hub's button functions, answering what a live hub answered.
+        target.metaClass.buttonLink = { String name, String text, String css, String state, String title, String size ->
+            "<div class='form-group'><input type='hidden' name='${name}.type' value='button'></div><div><div class='submitOnChange app-button-link ${css}' title='' onclick='buttonClick(this); return false;' data-stateAttribute='${state}' style='cursor:pointer;font-size:${size}' title='${title}'>${text}</div></div><input type='hidden' name='settings[${name}]' value=''>".toString()
+        }
+        target.metaClass.buttonLinkWithConfirm = { String name, String text, String ask ->
+            "<div class='form-group'><input type='hidden' name='${name}.type' value='button'></div><div><div class='submitOnChange app-button-link' title='' onclick='confirmAppAction(this); return false;' data-confirmation-message=\"${ask}\" style='color:var(--hubitat-link-color, #1A77C9);cursor:pointer;' title=''>${text}</div></div><input type='hidden' name='settings[${name}]' value=''>".toString()
+        }
+        target.metaClass.buttonLinkDisabled = { String text, String label, String title ->
+            "<div><div class='p-disabled' title='${title}' aria-label='${label}' aria-disabled='true'>${text}</div></div>".toString()
+        }
+        // The page rules a live hub's main.js gives (the vendored copy is that file), without a read in every call list.
+        // UiPageRulesSpec covers the read itself.
+        if (target.metaClass.respondsTo(target, '_uiReadPageRules', String)) {
+            if (uiPageRules == null) uiPageRules = target._uiReadPageRules(new File('resources/hub2-source/main.js').getText('UTF-8')) as Map
+            def rules = uiPageRules
+            target.metaClass._uiPageRules = { -> rules }
+        }
     }
 
     /** Install the live request/header proxy on any compiled app instance. */

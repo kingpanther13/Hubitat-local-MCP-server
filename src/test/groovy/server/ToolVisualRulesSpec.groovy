@@ -528,6 +528,28 @@ class ToolVisualRulesSpec extends VisualRuleSpecBase {
         [useGateways, form] << [[true, false], ['an object', 'a JSON string']].combinations()
     }
 
+    def "a document is saved with its non-English text as characters, not six-byte escapes"() {
+        given:
+        enableWrite()
+        String text = "\u05e9\u05dc\u05d5\u05dd caf\u00e9 \ud83d\ude00 \\u05d0 \\\\u05d0 \"q\" \n\t\u007f end"
+        Map document = graph()
+        document.nodes[0].config.label = text
+
+        when:
+        def result = script.toolSetVisualRule([name: 'New', definition: document, confirm: true])
+
+        then: 'the hub caps the text in bytes, and it stays valid JSON for the same document'
+        result.success == true
+        saves[0].ruleJson.contains('\u05e9\u05dc\u05d5\u05dd caf\u00e9 \ud83d\ude00 ')
+        saves[0].ruleJson.contains('\\n\\t\\u007f end')
+        parsed(saves[0].ruleJson) == document
+    }
+
+    def "half an emoji pair stays escaped, because it cannot be sent as UTF-8"() {
+        expect:
+        script._vrbText([a: 'x\ud83d', b: '\ude00\ud83d\ude00']) == '{"a":"x\\ud83d","b":"\\ude00\ud83d\ude00"}'
+    }
+
     @Unroll
     def "hub_set_visual_rule via dispatch returns a create the hub's check refused as isError with its reasons (useGateways=#useGateways)"() {
         given:

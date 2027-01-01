@@ -12,8 +12,8 @@ def _getHub2HubData() {
         def parsed = new groovy.json.JsonSlurper().parseText(raw)
         return (parsed instanceof Map) ? parsed : null
     } catch (Exception e) {
-        // warn, not debug: the default log threshold is "error", so a debug line would be invisible --
-        // and a /hub2/hubData fetch/parse failure (transient 5xx, auth hiccup, or a firmware that
+        // warn, not debug, so it shows as soon as the log level is raised from its "error" default:
+        // a /hub2/hubData fetch/parse failure (transient 5xx, auth hiccup, or a firmware that
         // changed the JSON shape) is exactly the cause an operator needs when platformUpdate degrades.
         mcpLog("warn", "server", "_getHub2HubData read/parse failed: ${e.message}")
         return null
@@ -21,8 +21,8 @@ def _getHub2HubData() {
 }
 
 // platformUpdate block: the pending HUB FIRMWARE update. Distinct from the appUpdate MCP-server-app
-// version check (hub_get_info with includeAppUpdate=true). currentVersion is the hub firmware string;
-// available + availableVersion come from the platformUpdateAvailable flag in /hub2/hubData.alerts on
+// version check (hub_get_info with includeAppUpdate=true). The running firmware is hub_get_info's
+// firmwareVersion (compared here, not repeated); available + availableVersion come from the platformUpdateAvailable flag in /hub2/hubData.alerts on
 // older firmware; from 2.5.2.129 from that block's PLATFORM_UPDATE_AVAILABLE alert item or, without
 // one, the platform's getLatestAvailablePlatformVersion().
 def _platformUpdateFromHub2(hub2) {
@@ -36,7 +36,7 @@ def _platformUpdateFromHub2(hub2) {
     def alerts = (hub2 instanceof Map && hub2.alerts instanceof Map) ? hub2.alerts : null
     def pa = alerts?.platformUpdateAvailable
     if (alerts == null || (pa != null && !(pa instanceof Boolean))) {
-        return [available: null, currentVersion: current,
+        return [available: null,
                 note: "Pending-firmware status unreadable (/hub2/hubData missing, or its alerts block has an unrecognized shape)."]
     }
     // Firmware 2.5.2.129+ drops the flag: a pending update is a PLATFORM_UPDATE_AVAILABLE alert item
@@ -45,22 +45,22 @@ def _platformUpdateFromHub2(hub2) {
     // (a beta hub can run ahead of it).
     if (pa == null) {
         def item = (alerts.alertItems instanceof List) ? alerts.alertItems.find { it instanceof Map && it.key == "PLATFORM_UPDATE_AVAILABLE" } : null
-        if (item != null) return [available: true, currentVersion: current, availableVersion: item.version?.toString()]
+        if (item != null) return [available: true, availableVersion: item.version?.toString()]
         def latest = null
         try { latest = getLatestAvailablePlatformVersion()?.toString() } catch (Exception e) {
             mcpLog("warn", "server", "getLatestAvailablePlatformVersion failed: ${e.message}")
         }
         Integer cmp = (latest && current) ? _compareVersions(latest, current) : null
         if (cmp != null) {
-            def out = [available: cmp > 0, currentVersion: current]
+            def out = [available: cmp > 0]
             if (cmp > 0) out.availableVersion = latest
             return out
         }
-        return [available: null, currentVersion: current,
+        return [available: null,
                 note: "The hub data has no pending-update flag and the platform's latest-version check did not answer. Check Settings > Check for Updates in the Hubitat web UI."]
     }
     boolean avail = (pa == true)
-    def out = [available: avail, currentVersion: current]
+    def out = [available: avail]
     if (avail) out.availableVersion = alerts.platformUpdateVersion?.toString()
     return out
 }
@@ -112,8 +112,8 @@ private Map _hubAlertsJson() {
     }
 }
 
-// Hubitat subscriptions from GET /hub/subscriptions/json (firmware 2.5.2+): Hub Protect, Remote
-// Admin, Cloud Backup and Full Local Backup, each with whether it is active and when it ends.
+// Hubitat subscriptions from GET /hub/subscriptions/json (firmware 2.5.2+): every entry with an
+// isActive flag, so a service Hubitat adds or renames is reported under the hub's own name.
 private Map _hubSubscriptions() {
     def raw
     try {
@@ -127,9 +127,8 @@ private Map _hubSubscriptions() {
     }
     if (!(raw instanceof Map)) return [error: "/hub/subscriptions/json returned an unexpected shape."]
     def out = [:]
-    ["hubProtect", "remoteAdmin", "cloudBackup", "fullLocalBackup"].each { k ->
-        def v = raw[k]
-        if (v instanceof Map) out[k] = [active: v.isActive == true, pendingCancellation: v.pendingCancellation == true, endsAt: v.end_ts, trialAvailable: v.trialAvailable == true]
+    raw.each { k, v ->
+        if (v instanceof Map && v.containsKey("isActive")) out.put(k, [active: v.isActive == true, pendingCancellation: v.pendingCancellation == true, endsAt: v.end_ts, trialAvailable: v.trialAvailable == true])
     }
     out.fullLocalBackupSupported = raw.fullLocalBackupSupported
     out.hasAvailableTrial = raw.hasAvailableTrial
@@ -138,19 +137,35 @@ private Map _hubSubscriptions() {
     return out
 }
 
-def _hubHardwareModel() {
-    // The hardware model the Hub Details page shows ("C-7", "C-8 Pro"): /hub/details/json's hardwareVersion.
-    // Null (never a placeholder) when unreadable. warn, not debug: the default log threshold is "error",
-    // and a firmware that renames or drops the field would otherwise degrade model to null silently.
+// One read of /hub/details/json (the Hub Details page). Null when unreadable, logged at warn under
+// `caller` (shown once the log level is raised from its "error" default).
+private Map _hubDetailsJson(String caller) {
     try {
         def raw = hubInternalGet("/hub/details/json")
         def details = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-        def hw = (details instanceof Map) ? details.hardwareVersion : null
-        if (hw instanceof String && hw.trim()) return hw.trim()
-        mcpLog("warn", "server", "_hubHardwareModel: /hub/details/json has no usable hardwareVersion")
+        if (details instanceof Map) return details
+        mcpLog("warn", "server", "${caller}: /hub/details/json did not return a JSON object")
     } catch (Exception e) {
-        mcpLog("warn", "server", "_hubHardwareModel: /hub/details/json read/parse failed: ${e.message}")
+        mcpLog("warn", "server", "${caller}: /hub/details/json read/parse failed: ${e.message}")
     }
+    return null
+}
+
+// The hardware model the Hub Details page shows ("C-7", "C-8 Pro"): hardwareVersion. Null (never a
+// placeholder) when unreadable. A caller that already holds the details passes them in.
+def _hubHardwareModel(details = _hubDetailsJson("_hubHardwareModel")) {
+    def hw = (details instanceof Map) ? details.hardwareVersion : null
+    if (hw instanceof String && hw.trim()) return hw.trim()
+    if (details instanceof Map) mcpLog("warn", "server", "_hubHardwareModel: /hub/details/json has no usable hardwareVersion")
+    return null
+}
+
+// GET one of the hub's Settings > Check for Updates reads: checkUpdateStatus (install progress) or firmwareStorage
+// (busy, canUpdate, lowSpace). The parsed reply, or null when it is not a JSON object.
+private Map _firmwareRead(String path) {
+    def parsed = _parseJsonOrNull(hubInternalGet(path, null, 30))
+    if (parsed instanceof Map) return parsed
+    mcpLog("warn", "hub-admin", "${path} did not answer with a JSON object")
     return null
 }
 
@@ -161,31 +176,28 @@ String _hubUptimeText(seconds) {
 }
 
 def toolGetHubInfo(args = null) {
-    def logHistory = getDebugLogReadResult(args ?: [:])
-    if (logHistory.status == "in_progress") return logHistory + [tool: "hub_get_info"]
+    // A non-boolean option would be left out of the result without a word.
+    _requireBooleanOptions(args, ["identifyHub", "includeUpdateStatus", "includeHealthAlerts", "includeAppUpdate", "includeNetwork", "includeSubscriptions"])
     def hub = location.hub
+    def details = _hubDetailsJson("hub_get_info")
     def info = [
         temperatureScale: location.temperatureScale
     ]
+    // Hub Details settings hub_set_system_settings writes (same /hub/details/json read as the model).
+    if (details != null) {
+        info.ttsVoice = details.ttsCurrent
+        info.timeFormat = details.timeFormat
+        info.dateFormat = details.dateFormat
+    }
 
     // Hub hardware and radio info (always available)
     // hub.hardwareID is an internal platform id ("000D" on both a C-7 and a C-8 Pro), so it is
     // surfaced separately as platformHardwareId and NEVER used as the model.
     try { info.platformHardwareId = hub?.hardwareID } catch (Exception e) { info.platformHardwareId = null }
-    info.model = _hubHardwareModel()
+    info.model = _hubHardwareModel(details)
     try { info.firmwareVersion = hub?.firmwareVersionString } catch (Exception e) { info.firmwareVersion = "unavailable" }
-    // Firmware 2.5.2's Hub object has neither radio property (reading one throws). Its data map carries
-    // the channel as "0x19 (25)"; the decimal is reported, as hub_get_radio_details does. zwaveVersion
-    // is included only where the Hub object provides it.
-    def zbChannel = null
-    try { zbChannel = hub?.zigbeeChannel } catch (Exception e) { zbChannel = null }
-    if (zbChannel == null) {
-        def dataChannel = null
-        try { dataChannel = hub?.data?.zigbeeChannel } catch (Exception e) { dataChannel = null }
-        def decimal = (dataChannel?.toString() =~ /\((\d+)\)/)
-        zbChannel = decimal.find() ? (decimal.group(1) as Integer) : dataChannel
-    }
-    info.zigbeeChannel = zbChannel ?: "unavailable"
+    // The Zigbee channel is in hubData and hub_get_radio_details; zwaveVersion is
+    // included only where the Hub object provides it.
     try { def zv = hub?.zwaveVersion; if (zv != null) info.zwaveVersion = zv } catch (Exception e) { }
     try { info.zigbeeId = hub?.zigbeeId } catch (Exception e) { info.zigbeeId = "unavailable" }
     try { info.type = hub?.type } catch (Exception e) { info.type = "unavailable" }
@@ -216,7 +228,6 @@ def toolGetHubInfo(args = null) {
 
     _putDatabaseSize(info)
 
-    // Native log history can be temporarily unavailable independently of these stats.
     info.mcpServerVersion = currentVersion()
     info.setupCurrent = SETUP_CURRENT
     info.setupVersion = state.setupVersion
@@ -227,11 +238,10 @@ def toolGetHubInfo(args = null) {
     info.mcpDeviceCount = reach.count
     boolean legacyShown = _legacyEngineShown()
     if (legacyShown) info.mcpRuleCount = getChildApps()?.size() ?: 0
-    info.mcpLogEntries = logHistory.entries == null ? null : logHistory.entries.size()
-    if (logHistory.error) {
-        info.mcpLogReadError = logHistory.error
-        info.mcpLogReadRetryable = logHistory.retryable
-    }
+    // Counted only once the MCP log history is loaded (hub_get_logs mode=mcp loads it): loading it
+    // here would make this read wait on the hub's whole past-log history.
+    def logBuffer = initDebugLogs()
+    synchronized (logBuffer) { info.mcpLogEntries = logBuffer.hydrated ? logBuffer.entries.size() : null }
     if (legacyShown) info.mcpCapturedStates = countCapturedStates()
     // Last hub_create_backup epoch (millis): lets a client decide whether a fresh backup is
     // actually needed (the destructive-confirm gate's 24h window reads this same state key) --
@@ -281,18 +291,14 @@ def toolGetHubInfo(args = null) {
         info.headerValidation = hv
     }
 
-    // PII/location data requires the Read master (default ON)
-    if (settings.enableRead != false) {
-        info.name = hub?.name
-        info.localIP = hub?.localIP
-        info.timeZone = location.timeZone?.ID
-        info.latitude = location.latitude
-        info.longitude = location.longitude
-        info.zipCode = location.zipCode
-        try { info.hubData = hub?.data } catch (Exception e) { info.hubData = null }
-    } else {
-        info.readDisabledNote = "The Read master is OFF. The following personally identifiable data is excluded: hub name, local IP, time zone, latitude, longitude, zip code, and hub data. Enable 'Read Tools' in MCP Rule Server app settings to include this data."
-    }
+    info.name = hub?.name
+    if (details != null) info.mdnsName = details.mdnsName
+    info.localIP = hub?.localIP
+    info.timeZone = location.timeZone?.ID
+    info.latitude = location.latitude
+    info.longitude = location.longitude
+    info.zipCode = location.zipCode
+    try { info.hubData = hub?.data } catch (Exception e) { info.hubData = null }
 
     if (args?.identifyHub == true) {
         try {
@@ -306,11 +312,41 @@ def toolGetHubInfo(args = null) {
         }
     }
 
-    // Pending hub firmware update + hub health alerts from /hub2/hubData (one fetch; not PII-gated --
-    // these are hub-health, not location data). platformUpdate, safeMode and activeAlerts always; the full
+    // Pending hub firmware update + hub health alerts from /hub2/hubData (one fetch). platformUpdate, safeMode and activeAlerts always; the full
     // alerts block only when asked (it needs a second read, and lives in full on hub_get_metrics too).
     def hub2 = _getHub2HubData()
     info.platformUpdate = _platformUpdateFromHub2(hub2)
+    // In a closure, whose class carries its constants: the server class sits at the JVM's constant-pool limit.
+    if (args?.includeUpdateStatus == true) ({ Map update ->
+        def read = { String path ->
+            try { return _firmwareRead(path) } catch (Exception e) {
+                mcpLog("warn", "hub-admin", "${path} read failed: ${e.message}")
+                return null
+            }
+        }
+        update.installStatus = read("/hub/cloud/checkUpdateStatus") ?: "unavailable"
+        // The cloud check hub_update_firmware acts on. Like the Settings page, not asked while an install runs,
+        // nor when the hub does not say ("unavailable"). Capped at 5 s: offline, the hub takes 10 s to answer, longer than the relay waits.
+        def busy = read("/hub/cloud/firmwareStorage")?.busy
+        if (!(busy instanceof Boolean)) update.updateCheck = "unavailable"
+        if (busy == false) {
+            def check = null
+            try { check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 5)) } catch (Exception e) {
+                check = [parseError: e.message]
+            }
+            if (check.parseError) mcpLog("warn", "hub-admin", "/hub/cloud/checkForUpdate read failed: ${check.parseError}")
+            update.updateCheck = check.parseError ? "unavailable" : check
+            // The hub's alert and latest-version call can lag this live check, which is what an install acts on. It also
+            // offers an older version (upgrade false), which an install refuses.
+            boolean offered = check.status == "UPDATE_AVAILABLE" && check.version
+            String upgrade = check.upgrade?.toString()
+            if (check.status == "NO_UPDATE_AVAILABLE" || (offered && upgrade != null)) {
+                ["availableVersion", "note"].each { update.remove(it) }
+                update.available = offered && upgrade == "true"
+                if (update.available) update.availableVersion = check.version.toString()
+            }
+        }
+    }).call(info.platformUpdate)
     if (hub2 instanceof Map) info.safeMode = (hub2.safeMode == true)
     info.activeAlerts = _activeHubAlerts(hub2 instanceof Map ? hub2.alerts : null)
     if (args?.includeHealthAlerts == true) {
@@ -350,9 +386,11 @@ def toolGetHubInfo(args = null) {
 
     // Opt-in hub network configuration (the read counterpart of hub_set_system_settings(network:...)).
     // Off by default: it adds a /hub2/networkConfiguration round-trip. The block omits the current LAN
-    // address -- hub_get_info already reports it as localIP (PII-gated), so this block does not duplicate it.
+    // address -- hub_get_info already reports it as localIP, so this block does not duplicate it.
     if (args?.includeNetwork == true) {
         info.network = _readHubNetworkSettings()
+        info.network.accessLimit = _readAccessLimit()
+        info.network.uiSslEnabled = _readUiSslEnabled()
     }
 
     if (args?.includeSubscriptions == true) info.subscriptions = _hubSubscriptions()
@@ -365,163 +403,346 @@ def toolGetHubInfo(args = null) {
     return info
 }
 
-// hub_set_system_settings: write the hub-GLOBAL location/identity settings + the admin-UI dark mode +
-// the hub network configuration. All params optional; pass only what changes. Wire format verified live
-// (read /hub/details/json + the Settings page's POST):
-//   READ current state:  GET /hub/details/json -> {hubName,timeZone,latitude,longitude,zipCode,
-//                         tempScale,dateFormat,timeFormat,ttsCurrent,mdnsName,...}
-//   WRITE (wholesale):    POST /location/update with the FULL payload {name,timeZone,latitude,longitude,
-//                         clock,dateFormat,zipCode,temperatureScale,voice,mdnsName}. The endpoint blanks
-//                         omitted fields, so we READ-MERGE: build the payload from the current values and
-//                         override only the provided args (clock/dateFormat/voice/mdnsName -- not settable
-//                         here -- are always carried through). hubName is the payload's `name` field, so
-//                         every location setting goes through this ONE atomic POST.
-//   DARK MODE (separate): GET /hub/applyDarkMode/<true|false> -- HTTP 200 empty body, setter-only with NO
-//                         server read-back (/hub/details/json has no dark/theme key), like
-//                         /device/setShowOnHome. Applied on its own leg, never via /location/update; a
-//                         darkMode-only call makes no /location/update POST.
-//   NETWORK (separate):   the Settings -> Network page's GET endpoints (param names RE'd from
-//                         resources/hub2-source/vue-hub2-network-settings.min.js, confirmed live on fw 2.5.0.159):
-//                         DHCP    GET /hub/advanced/switchToDhcp?nameserver=<>&useDNSFallover=<true|false>
-//                         STATIC  GET /hub/advanced/switchToStaticIp?address=<>&netmask=<>&gateway=<>&nameserver=<>
-//                         ETH     GET /hub/advanced/network/ethernetMode/<true|false>  (autoneg on/off)
-//                         WIFI    GET /hub/advanced/setWiFiNetworkInfo?ssid=<>&psk=<>
-//                         Each network leg can DISCONNECT the hub, so the whole network object is
-//                         confirm-gated. Legs apply in order (ip mode -> ethernet autoneg -> wifi); each
-//                         that succeeds is appended to `applied`. A sub-op failure returns the structured
-//                         error with `applied` listing what already succeeded -- partial-apply is possible
-//                         (these are independent GETs, not one atomic POST).
-// A timeZone change REBOOTS the hub, and any network change can disconnect it, so both are confirm-gated
-// (requireDestructiveConfirm). Arg validation throws (-> isError validation result); hub-call failures return the structured
-// runtime-error envelope -- never thrown.
+// hub_set_system_settings. Each group of fields has its own hub endpoint, sent in this order:
+//   location   POST /location/update, the Hub Details page's save. It blanks omitted fields, so the payload is
+//              built from GET /hub/details/json with only the given args overridden (timeFormat -> clock,
+//              ttsVoice -> voice, hubName -> name).
+//   darkMode   GET /hub/applyDarkMode/<bool>: empty 200, and the hub reports the value nowhere.
+//   restartBonjour, dismissAlert, then the Settings > Network page's setters (_applyNetworkConfig),
+//   accessLimit and uiSsl. The last two can lock clients out of the hub UI, so they run last.
+// A failed leg stops the call; `applied` lists what already took effect. timeZone, network,
+// accessLimit and uiSsl need confirm. Bad arguments throw before any leg; hub failures return success:false.
 def toolSetSystemSettings(args) {
-    args = args ?: [:]
-    // locationFields go through the wholesale /location/update read-merge POST below; darkMode is an
-    // INDEPENDENT setter (GET /hub/applyDarkMode/<bool>, HTTP 200 empty, no read-back -- same shape as
-    // /device/setShowOnHome) so it is excluded from that POST and applied on its own leg.
-    def locationFields = ["hubName", "timeZone", "latitude", "longitude", "zipCode", "temperatureScale"]
-    def settable = locationFields + ["darkMode", "network", "dismissAlert"]
-    if (!settable.any { args.containsKey(it) }) {
-        throw new IllegalArgumentException("Provide at least one field to change: ${settable.join(', ')}. All are optional; pass only what changes.")
-    }
-    if (args.containsKey("temperatureScale") && !(args.temperatureScale?.toString() in ["F", "C"])) {
-        throw new IllegalArgumentException("temperatureScale must be 'F' or 'C' (uppercase), got: ${args.temperatureScale}")
-    }
-    _validateCoordinate("latitude", args, -90, 90)
-    _validateCoordinate("longitude", args, -180, 180)
-
-    // Validate the network object's shape up front (-> isError validation result) so a malformed request never reaches the hub.
-    if (args.containsKey("network")) _validateNetworkArgs(args.network)
-    if (args.containsKey("dismissAlert") && !(args.dismissAlert instanceof Map && args.dismissAlert.key)) {
-        throw new IllegalArgumentException("dismissAlert must be {key, version?}: an alert key from hub_get_info(includeHealthAlerts=true) healthAlerts.items (only items with dismissible:true), plus its version when it has one.")
-    }
-
-    // A timeZone change reboots the hub, and any network change can disconnect it -- confirm-gate both.
-    if (args.containsKey("timeZone") || args.containsKey("network")) {
-        requireDestructiveConfirm(args.confirm)
-    }
-
-    def applied = []
-
-    // The wholesale /location/update leg runs ONLY when a location field was provided -- a darkMode-only
-    // call must NOT POST /location/update.
-    if (locationFields.any { args.containsKey(it) }) {
-        def cur
-        try {
-            def raw = hubInternalGet("/hub/details/json")
-            cur = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings could not read current settings", e)
-            return [success: false, error: "Could not read current hub settings (/hub/details/json): ${e.message}",
-                    applied: [], note: "Nothing was changed. Verify the hub is reachable and retry."]
+    args = args ? new LinkedHashMap(args) : [:]
+    String mdnsNote = ""
+    boolean networkSent = false
+    String cloudNote = args.containsKey("network") && _isCloudRequest() ? " This call came over the cloud: a network change can cut off this connection, possibly only after the next reboot, and undoing it then takes LAN access to the hub." : ""
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    def result = { wrapped ->
+        def locationFields = ["hubName", "timeZone", "latitude", "longitude", "zipCode", "temperatureScale",
+                              "ttsVoice", "timeFormat", "dateFormat", "mdnsName"]
+        def settable = locationFields + ["darkMode", "restartBonjour", "dismissAlert", "network", "accessLimit", "uiSsl"]
+        if (!settable.any { args.containsKey(it) }) {
+            throw new IllegalArgumentException("Provide at least one field to change: ${settable.join(', ')}. All are optional; pass only what changes.")
         }
-        if (!(cur instanceof Map)) {
-            return [success: false, error: "Unexpected /hub/details/json response; cannot safely merge.",
-                    applied: [], note: "Nothing was changed."]
+        if (args.containsKey("temperatureScale") && !(args.temperatureScale?.toString() in ["F", "C"])) {
+            throw new IllegalArgumentException("temperatureScale must be 'F' or 'C' (uppercase), got: ${args.temperatureScale}")
+        }
+        if (args.containsKey("timeFormat") && !(args.timeFormat?.toString() in ["12", "24"])) {
+            throw new IllegalArgumentException("timeFormat must be '12' or '24', got: ${args.timeFormat}")
+        }
+        if (args.containsKey("dateFormat") && !(args.dateFormat?.toString() in ["MDY", "DMY", "YMD"])) {
+            throw new IllegalArgumentException("dateFormat must be 'MDY', 'DMY' or 'YMD', got: ${args.dateFormat}")
+        }
+        ["hubName", "mdnsName", "timeZone", "ttsVoice"].each { f ->
+            if (args.containsKey(f) && !(args[f] instanceof String && args[f].trim())) {
+                throw new IllegalArgumentException("${f} must be a non-empty string, got: ${args[f] == null ? 'null' : "'" + args[f] + "'"}")
+            }
+        }
+        // The hub saves an object or null as its text and answers success. Blank clears it.
+        if (args.containsKey("zipCode") && !(args.zipCode instanceof String || args.zipCode instanceof Number)) {
+            throw new IllegalArgumentException("zipCode must be a string, got: ${args.zipCode}")
+        }
+        _validateCoordinate("latitude", args, -90, 90)
+        _validateCoordinate("longitude", args, -180, 180)
+
+        // Validate the network object's shape up front (-> isError validation result) so a malformed request never reaches the hub.
+        if (args.containsKey("network")) _validateNetworkArgs(args.network)
+        if (args.containsKey("dismissAlert")) {
+            def da = args.dismissAlert
+            def usage = "dismissAlert must be {key, version?}: an alert key from hub_get_info(includeHealthAlerts=true) healthAlerts.items (only items with dismissible:true), plus its version when it has one."
+            if (!(da instanceof Map)) throw new IllegalArgumentException(usage)
+            def unknown = da.keySet().findAll { !(it in ["key", "version"]) }
+            if (unknown) throw new IllegalArgumentException("dismissAlert has unknown key(s) ${unknown.join(', ')}. ${usage}")
+            if (!(da.key instanceof String && da.key.trim())) throw new IllegalArgumentException(usage)
+            if (da.version != null && !(da.version instanceof String || da.version instanceof Number)) throw new IllegalArgumentException(usage)
+        }
+        _requireTrueFalse(args, "", ["darkMode", "restartBonjour", "uiSsl"])
+        // Real booleans from here on: Groovy treats the String "false" as truthy.
+        ["darkMode", "restartBonjour", "uiSsl"].each { f -> if (args.containsKey(f)) args[f] = args[f].toString().equalsIgnoreCase("true") }
+        if (args.containsKey("accessLimit")) _validateAccessLimit(args.accessLimit)
+
+        // The hub recommends a reboot after a timeZone change; network, access-limit and HTTPS changes can cut clients off.
+        if (["timeZone", "network", "accessLimit", "uiSsl"].any { args.containsKey(it) }) {
+            try { requireDestructiveConfirm(args.confirm) } catch (IllegalArgumentException e) {
+                throw cloudNote ? new IllegalArgumentException(e.message + cloudNote) : e
+            }
         }
 
-        // Read-merge the FULL wholesale payload from the current values, overriding only the provided args
-        // (the POST blanks omitted fields). clock/dateFormat/voice/mdnsName are preserved as-is.
-        def payload = [
-            name:             args.containsKey("hubName")          ? args.hubName          : cur.hubName,
-            timeZone:         args.containsKey("timeZone")         ? args.timeZone         : cur.timeZone,
-            latitude:         args.containsKey("latitude")         ? args.latitude         : cur.latitude,
-            longitude:        args.containsKey("longitude")        ? args.longitude        : cur.longitude,
-            clock:            cur.timeFormat,
-            dateFormat:       cur.dateFormat,
-            zipCode:          args.containsKey("zipCode")          ? args.zipCode          : cur.zipCode,
-            temperatureScale: args.containsKey("temperatureScale") ? args.temperatureScale : cur.tempScale,
-            voice:            cur.ttsCurrent,
-            mdnsName:         cur.mdnsName,
-        ]
-
-        def parsed
-        try {
-            parsed = hubInternalPostJson("/location/update", groovy.json.JsonOutput.toJson(payload))
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings /location/update failed", e)
-            return [success: false, error: "Failed to apply hub settings: ${e.message}",
-                    applied: [], note: "Nothing was changed (the update is one atomic POST). Read current values with hub_get_info."]
+        // Read the current settings and check values against the hub's own lists BEFORE any leg runs, so a
+        // bad timeZone or ttsVoice changes nothing (dark mode, alert and network legs included).
+        def cur = null
+        if (locationFields.any { args.containsKey(it) }) {
+            try {
+                def raw = hubInternalGet("/hub/details/json")
+                cur = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings could not read current settings", e)
+                return [success: false, error: "Could not read current hub settings (/hub/details/json): ${e.message}",
+                        applied: [], note: "Nothing was changed. Verify the hub is reachable and retry."]
+            }
+            if (!(cur instanceof Map)) {
+                return [success: false, error: "Unexpected /hub/details/json response; cannot safely merge.",
+                        applied: [], note: "Nothing was changed."]
+            }
+            // The hub saves an unknown zone as GMT and ignores an unknown voice, answering success for both.
+            def unchecked = [timeZone: cur.timeZones, ttsVoice: cur.ttsVoices].findAll { k, v ->
+                args.containsKey(k) && !(v instanceof List && v.any { it instanceof Map && it.id != null })
+            }.keySet()
+            if (unchecked) {
+                return [success: false, error: "The hub returned no list to check ${unchecked.join(' and ')} against.",
+                        applied: [], note: "Nothing was changed. Retry, or use Settings > Hub Details in the hub UI."]
+            }
+            _validateAgainstHubList(args, "timeZone", cur.timeZones, 5)
+            _validateAgainstHubList(args, "ttsVoice", cur.ttsVoices, 60)
         }
-        if (!(parsed instanceof Map && parsed.success == true)) {
-            def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
-            return [success: false, error: err ?: "/location/update did not report success", applied: [],
-                    note: "Nothing was changed. Read current values with hub_get_info."]
+
+        // Both DNS saves replace every DNS value, so the ones the call leaves out are filled from the current settings.
+        Map dns = null
+        def net = args.network
+        if (net && (net.ipMode == null ? (net.containsKey("nameserver") || net.containsKey("useDNSFallover")) :
+                net.ipMode.toString() == "dhcp" && !(net.containsKey("nameserver") && net.containsKey("useDNSFallover")))) {
+            dns = _readHubNetworkSettings()
+            if (!dns.success || !(dns.useDNSFallover instanceof Boolean) || dns.ipMode == "unknown") {
+                return [success: false, error: "Could not read the hub's current DNS settings, which this change would overwrite. ${dns.error ?: 'The hub left out its IP mode or DNS fallback.'}",
+                        applied: [], note: "Nothing was changed. Retry" + (net.ipMode ? ", or name both network.nameserver and network.useDNSFallover." : " in a minute, or change DNS in the hub UI (Settings > Network).")]
+            }
         }
-        applied.addAll(locationFields.findAll { args.containsKey(it) })
-    }
 
-    // dark mode is an INDEPENDENT setter (GET /hub/applyDarkMode/<bool>, HTTP 200 empty body, no
-    // read-back of the current value -- like /device/setShowOnHome). Coerce via the string compare on
-    // purpose: Groovy treats the String "false" as truthy, so `args.darkMode ? ...` would be wrong.
-    if (args.containsKey("darkMode")) {
-        try {
-            def dmOn = "${args.darkMode}".equalsIgnoreCase("true")
-            hubInternalGet("/hub/applyDarkMode/${dmOn ? 'true' : 'false'}")
-            applied << "darkMode"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings /hub/applyDarkMode failed", e)
-            return [success: false, error: "Failed to apply dark mode: ${e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + "Dark mode was not changed."]
+        def applied = []
+
+        // The wholesale /location/update leg runs ONLY when a location field was provided -- a darkMode-only
+        // call must NOT POST /location/update.
+        if (cur != null) {
+            // Read-merge the FULL wholesale payload from the current values, overriding only the provided args
+            // (the POST blanks omitted fields).
+            def payload = [
+                name:             args.containsKey("hubName")          ? args.hubName.trim()   : cur.hubName,
+                timeZone:         args.containsKey("timeZone")         ? args.timeZone         : cur.timeZone,
+                latitude:         args.containsKey("latitude")         ? args.latitude         : cur.latitude,
+                longitude:        args.containsKey("longitude")        ? args.longitude        : cur.longitude,
+                clock:            args.containsKey("timeFormat")       ? args.timeFormat.toString() : cur.timeFormat,
+                dateFormat:       args.containsKey("dateFormat")       ? args.dateFormat.toString() : cur.dateFormat,
+                zipCode:          args.containsKey("zipCode")          ? args.zipCode          : cur.zipCode,
+                temperatureScale: args.containsKey("temperatureScale") ? args.temperatureScale : cur.tempScale,
+                voice:            args.containsKey("ttsVoice")         ? args.ttsVoice         : cur.ttsCurrent,
+                mdnsName:         args.containsKey("mdnsName")         ? args.mdnsName.trim()  : cur.mdnsName,
+            ]
+
+            String unknownSave = _settingsLegNote(args, [], "location") + "The settings are saved together, so either all or none changed, and the save may still have landed: read the values with hub_get_info before retrying."
+            def parsed
+            try {
+                parsed = hubInternalPostJson("/location/update", groovy.json.JsonOutput.toJson(payload))
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings /location/update failed", e)
+                return [success: false, error: "Failed to apply hub settings: ${_hubErrorMessage(e)}",
+                        applied: [], note: unknownSave]
+            }
+            if (!(parsed instanceof Map && parsed.success == true)) {
+                def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
+                return [success: false, error: err ?: "/location/update did not report success", applied: [],
+                        note: parsed instanceof Map && !parsed._unparseable ? _settingsLegNote(args, [], "location") + "Nothing was changed. Read current values with hub_get_info." : unknownSave]
+            }
+            applied.addAll(locationFields.findAll { args.containsKey(it) })
+            // The hub drops characters it does not accept and shortens a long LAN name without saying so.
+            if (args.containsKey("mdnsName")) {
+                def stored = null
+                try { stored = _parseJsonOrNull(hubInternalGet("/hub/details/json"))?.mdnsName } catch (Exception ignored) { }
+                if (!stored) mdnsNote = " mdnsName could not be read back; the hub may have altered it."
+                else if (stored != payload.mdnsName) mdnsNote = " The hub stored mdnsName as '${stored}', not '${payload.mdnsName}'."
+            }
         }
-    }
 
-    // GET /hub/dismissAlert?key=&version= (firmware 2.5.2.129+; replaces the per-alert dismiss endpoints).
-    if (args.containsKey("dismissAlert")) {
-        def q = [key: args.dismissAlert.key.toString()]
-        if (args.dismissAlert.version) q.version = args.dismissAlert.version.toString()
-        try {
-            hubInternalGet("/hub/dismissAlert", q)
-            applied << "dismissAlert"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings /hub/dismissAlert failed", e)
-            def hubSays = null
-            try { hubSays = e.response?.data?.toString()?.trim()?.take(200) } catch (Exception ignored) { }
-            return [success: false, error: "Failed to dismiss alert '${q.key}': ${hubSays ?: e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + (args.containsKey("network") ? "The network settings in this call were not sent. " : "") +
-                          "Alert dismissal needs firmware 2.5.2.129 or later and a dismissible alert."]
+        if (args.containsKey("darkMode")) {
+            try {
+                hubInternalGet("/hub/applyDarkMode/${args.darkMode}")
+                applied << "darkMode"
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings /hub/applyDarkMode failed", e)
+                return [success: false, error: "Failed to apply dark mode: ${_hubErrorMessage(e)}", applied: applied,
+                        note: _settingsLegNote(args, applied, "darkMode") + "The change may still have landed; dark mode has no read-back, so check the hub UI."]
+            }
         }
-    }
 
-    // Network config -- each present piece is its own GET (Settings -> Network page). Applied in order;
-    // a sub-op failure short-circuits and returns the structured error with `applied` carrying what
-    // already committed (these are independent GETs, NOT one atomic POST -- partial-apply is possible).
-    if (args.containsKey("network")) {
-        def netResult = _applyNetworkConfig(args.network, applied)
-        if (netResult != null) return netResult   // non-null == a sub-op failed; success path returns null
-    }
+        // The Settings > Network page's own setter for its scheduled Bonjour restart.
+        if (args.containsKey("restartBonjour")) {
+            try {
+                hubInternalGet("/hub/advanced/setRestartBonjour/${args.restartBonjour}")
+                applied << "restartBonjour"
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings setRestartBonjour failed", e)
+                return [success: false, error: "Failed to set restartBonjour: ${_hubErrorMessage(e)}", applied: applied,
+                        note: _settingsLegNote(args, applied, "restartBonjour") + "The change may still have landed: check hub_get_info(includeNetwork=true) network.restartBonjourOnSchedule before retrying."]
+            }
+        }
 
-    return [success: true, applied: applied,
-            note: "Read back the current values with hub_get_info." +
-                  (args.containsKey("timeZone") ? " A timeZone change reboots the hub (1-3 min downtime)." : "") +
-                  (args.containsKey("network") ? " A network change can briefly disconnect the hub." : "")]
+        // GET /hub/dismissAlert?key=&version= (firmware 2.5.2.129+; replaces the per-alert dismiss endpoints).
+        if (args.containsKey("dismissAlert")) {
+            def q = [key: args.dismissAlert.key.toString()]
+            if (args.dismissAlert.version != null && args.dismissAlert.version.toString()) q.version = args.dismissAlert.version.toString()
+            try {
+                hubInternalGet("/hub/dismissAlert", q)
+                applied << "dismissAlert"
+            } catch (Exception e) {
+                mcpLogError("hub-admin", "hub_set_system_settings /hub/dismissAlert failed", e)
+                return [success: false, error: "Failed to dismiss alert '${q.key}': ${_hubErrorMessage(e)}", applied: applied,
+                        note: _settingsLegNote(args, applied, "dismissAlert") + "Take key and version from a dismissible item in hub_get_info(includeHealthAlerts=true) healthAlerts.items."]
+            }
+        }
+
+        // Network config -- each present piece is its own request (Settings -> Network page), applied in order;
+        // a failure stops the rest, and `applied` lists what already took effect.
+        if (args.containsKey("network")) {
+            def netResult = _applyNetworkConfig(args.network, applied, dns)
+            networkSent = !(netResult?.remove("refused") && !applied.any { it.startsWith("network.") })
+            if (netResult != null) {   // non-null == a sub-op failed; success path returns null
+                netResult.note = (netResult.note + " " + _settingsLegNote(args, [], "network")).trim()
+                return netResult
+            }
+        }
+
+        // Access limits and HTTPS can lock clients out of the hub UI, so they run last.
+        if (args.containsKey("accessLimit")) {
+            def failed = _applyAccessLimit(args, applied)
+            if (failed != null) return failed
+        }
+        def alreadySet = []
+        if (args.containsKey("uiSsl")) {
+            def failed = _applyUiSsl(args, applied, alreadySet)
+            if (failed != null) return failed
+        }
+
+        def out = [success: true, applied: applied,
+                note: "Read back the current values with hub_get_info." +
+                      (args.containsKey("timeZone") ? " Reboot the hub (hub_reboot) after a timeZone change, as its own settings page recommends; saving does not reboot it." : "") +
+                      (args.containsKey("network") && !cloudNote ? " A network change can briefly disconnect the hub." : "") +
+                      (applied.contains("accessLimit") && args.accessLimit.mode != "unrestricted" ? " Browsers and LAN clients outside the new access list can no longer open the hub UI." : "") +
+                      (applied.contains("uiSsl") ? " Browsers and LAN clients must now use ${args.uiSsl ? 'https' : 'http'} for the hub UI." : "")]
+        if (alreadySet) out.alreadySet = alreadySet
+        return out
+    }.call(null)
+    // On a later leg's failure too.
+    if (result.applied?.any { it == "network.staticIp" || it == "network.dhcp" }) result.note = result.note + " The IP-mode change takes effect at the next reboot (hub_reboot); until then the hub answers on its current address."
+    result.note = result.note + (networkSent ? cloudNote : "") + mdnsNote
+    return result
 }
 
-// Validate the network arg shape BEFORE any hub call (-> isError validation result). Static IP requires address+netmask+
-// gateway together; ipMode is dhcp|static when present. Leaves the actual application to _applyNetworkConfig.
+// Anything but true/false (or the same as a string) would be sent as false, so it is refused.
+private void _requireTrueFalse(Map from, String prefix, List fields) {
+    fields.each { f ->
+        if (from.containsKey(f) && !(from[f]?.toString()?.toLowerCase() in ["true", "false"])) {
+            throw new IllegalArgumentException("${prefix}${f} must be true or false, got: ${from[f]}")
+        }
+    }
+}
+
+// The note for a failed leg: what already applied, and which later legs of this call were not sent.
+private String _settingsLegNote(Map args, List applied, String failedLeg) {
+    def order = ["location", "darkMode", "restartBonjour", "dismissAlert", "network", "accessLimit", "uiSsl"]
+    def notSent = order.drop(order.indexOf(failedLeg) + 1).findAll { args.containsKey(it) }
+    return (applied ? "Already applied: ${applied}. " : "") + (notSent ? "Not sent: ${notSent.join(', ')}. " : "")
+}
+
+private void _validateAccessLimit(al) {
+    def usage = "accessLimit must be {mode, entries}: mode 'unrestricted', 'addresses' or 'subnets'; entries a list of IP addresses or subnets (e.g. 192.168.1.0/24)."
+    if (!(al instanceof Map)) throw new IllegalArgumentException(usage)
+    def unknown = al.keySet().findAll { !(it in ["mode", "entries"]) }
+    if (unknown) throw new IllegalArgumentException("accessLimit has unknown key(s) ${unknown.join(', ')}. ${usage}")
+    // The hub drops these entries, opens the UI to everyone and answers success.
+    if (al.mode == "unrestricted" && al.entries) throw new IllegalArgumentException("accessLimit.entries cannot be used with mode 'unrestricted', which lets every address in. ${usage}")
+}
+
+// POST /hub/advanced/limitAccessJson the way the Settings > Network page does (form mode + newline-joined
+// entries). The hub checks the mode and the entries and answers 200 {success, message}.
+private Map _applyAccessLimit(Map args, List applied) {
+    def al = args.accessLimit
+    def entries = al.entries == null ? [] : al.entries instanceof List ? al.entries : [al.entries]
+    def reply = null
+    String failure = null
+    try {
+        def resp = hubInternalPostForm("/hub/advanced/limitAccessJson", [mode: "${al.mode ?: ''}".toString(), entries: entries.collect { "${it}".trim() }.join("\n")], 30)
+        reply = _parseJsonOrNull(resp?.data)
+    } catch (Exception e) {
+        mcpLogError("hub-admin", "hub_set_system_settings limitAccessJson failed", e)
+        failure = _hubErrorMessage(e)
+    }
+    if (reply instanceof Map && reply.success == true) {
+        applied << "accessLimit"
+        return null
+    }
+    return [success: false, error: "The hub did not save the access limit: ${(reply instanceof Map ? reply.message : null) ?: failure ?: 'no success in its reply'}",
+               applied: applied, note: _settingsLegNote(args, applied, "accessLimit") + (reply instanceof Map ? "The access limit is unchanged." : "Check it with hub_get_info(includeNetwork=true) before retrying.")]
+}
+
+// Toggle the admin UI's HTTPS only when it differs from what the hub reports.
+private Map _applyUiSsl(Map args, List applied, List alreadySet) {
+    def current = _readUiSslEnabled()
+    if (!(current instanceof Boolean)) {
+        return [success: false, error: "Could not read the hub's HTTPS setting (/hub/advanced/certificateJson).", applied: applied,
+                note: _settingsLegNote(args, applied, "uiSsl") + "HTTPS was not changed."]
+    }
+    if (current == args.uiSsl) {
+        alreadySet << "uiSsl"
+        return null
+    }
+    def reply = null
+    try {
+        reply = hubInternalPostJson("/hub/toggleUISSLEnabled", groovy.json.JsonOutput.toJson([toggleSSLEnableFlag: args.uiSsl]), 30)
+    } catch (Exception e) {
+        mcpLogError("hub-admin", "hub_set_system_settings toggleUISSLEnabled failed", e)
+        return [success: false, error: "Failed to set uiSsl: ${_hubErrorMessage(e)}", applied: applied,
+                note: _settingsLegNote(args, applied, "uiSsl") + "Check hub_get_info(includeNetwork=true) uiSslEnabled before retrying."]
+    }
+    if (reply instanceof Map && reply.status == "success") {
+        applied << "uiSsl"
+        return null
+    }
+    return [success: false, error: "The hub did not confirm the HTTPS change (${(reply instanceof Map ? reply.message : null) ?: "status ${reply instanceof Map ? reply.status : 'missing'}"}).", applied: applied,
+            note: _settingsLegNote(args, applied, "uiSsl") + "Check hub_get_info(includeNetwork=true) uiSslEnabled."]
+}
+
+// The admin UI's HTTPS switch only: certificateJson also carries the certificate and private key,
+// which never leave this method (not returned, not logged).
+private _readUiSslEnabled() {
+    try {
+        def p = _parseJsonOrNull(hubInternalGet("/hub/advanced/certificateJson"))
+        if (p instanceof Map && p.sslEnabled instanceof Boolean) return p.sslEnabled
+        mcpLog("warn", "server", "certificateJson had no boolean sslEnabled")
+    } catch (Exception e) {
+        mcpLog("warn", "server", "certificateJson read failed: ${e.class.simpleName}")
+    }
+    return "unavailable"
+}
+
+// Settings > Network access limits as {mode, entries, enabled}; the hub's clientAddress (always the
+// server's own loopback) and supported flag are dropped.
+private _readAccessLimit() {
+    try {
+        def p = _parseJsonOrNull(hubInternalGet("/hub/advanced/getLimitedAccessAddressesJson"))
+        if (p instanceof Map && p.mode) return [mode: p.mode, entries: p.entries ?: [], enabled: p.enabled]
+        mcpLog("warn", "server", "getLimitedAccessAddressesJson had no mode")
+    } catch (Exception e) {
+        mcpLog("warn", "server", "getLimitedAccessAddressesJson read failed: ${e.message}")
+    }
+    return "unavailable"
+}
+
+// Refuse a value the hub's own list (from /hub/details/json: [{id, ...}]) does not hold, naming a few
+// valid ids and where the full list is.
+private void _validateAgainstHubList(Map args, String field, list, int maxShown) {
+    if (!args.containsKey(field)) return
+    def ids = list.findAll { it instanceof Map && it.id != null }.collect { it.id.toString() }
+    if (ids.contains(args[field].toString())) return
+    def shown = ids.size() <= maxShown ? "Valid: ${ids.join(', ')}." :
+        "The hub offers ${ids.size()}, e.g. ${ids.take(maxShown).join(', ')}; the full list is the dropdown in Settings > Hub Details."
+    throw new IllegalArgumentException("${field} '${args[field]}' is not one the hub offers. ${shown}")
+}
+
+// Validate the network arg shape BEFORE any hub call (-> isError validation result), so that every accepted
+// shape forms at least one leg of _applyNetworkConfig and no field is silently ignored.
 private _validateNetworkArgs(network) {
     if (!(network instanceof Map)) {
-        throw new IllegalArgumentException("network must be an object, e.g. {ipMode:'static', address, netmask, gateway, nameserver} or {ipMode:'dhcp'} or {ethernetAutoneg:true} or {wifiSsid, wifiPassword}.")
+        throw new IllegalArgumentException("network must be an object, e.g. {ipMode:'static', address, netmask, gateway, nameserver}, {ipMode:'dhcp'}, {nameserver:'1.1.1.1'}, {ethernetAutoneg:'AUTONEG'} or {wifiSsid, wifiPassword}.")
     }
     def known = ["ipMode", "address", "netmask", "gateway", "nameserver", "useDNSFallover", "ethernetAutoneg", "wifiSsid", "wifiPassword"]
     def unknown = network.keySet().findAll { !(it in known) }
@@ -529,92 +750,96 @@ private _validateNetworkArgs(network) {
     if (network.isEmpty()) {
         throw new IllegalArgumentException("network is empty -- provide at least one of: ${known.join(', ')}.")
     }
+    _requireTrueFalse(network, "network.", ["useDNSFallover"])
+    if (network.containsKey("nameserver") && !(network.nameserver instanceof String)) {
+        throw new IllegalArgumentException("network.nameserver must be a string of DNS server addresses separated by commas ('' for none), got: ${network.nameserver}")
+    }
     if (network.containsKey("ipMode")) {
         def mode = network.ipMode?.toString()
         if (!(mode in ["dhcp", "static"])) {
             throw new IllegalArgumentException("network.ipMode must be 'dhcp' or 'static', got: ${network.ipMode}")
         }
         if (mode == "static") {
-            def missing = ["address", "netmask", "gateway"].findAll { !network.get(it) }
-            if (missing) throw new IllegalArgumentException("network.ipMode='static' requires ${missing.join(', ')} (address, netmask, gateway are all required for a static IP).")
+            def missing = ["address", "netmask", "gateway", "nameserver"].findAll { !network.get(it) }
+            if (missing) throw new IllegalArgumentException("network.ipMode='static' requires ${missing.join(', ')} (address, netmask, gateway and nameserver are all required for a static IP).")
         }
     }
-    // Reject shapes that validate field-by-field but map to NO executable leg (would silently
-    // return success:true/applied:[]). _applyNetworkConfig only acts on ipMode, ethernetAutoneg,
-    // and wifiSsid -- every other field is consumed only by one of those legs, so at least one of
-    // the three must be present, and the dependent fields must accompany the leg that reads them.
+    ["wifiSsid", "ethernetAutoneg"].each { f ->
+        if (network.containsKey(f) && !(network[f] instanceof String && network[f].trim())) {
+            throw new IllegalArgumentException("network.${f} must be a non-empty string${f == 'wifiSsid' ? '' : ", the hub's name for the Ethernet mode (e.g. AUTONEG)"}, got: ${network[f]}")
+        }
+    }
+    def unused = (network.ipMode?.toString() == "static" ? ["useDNSFallover"] : ["address", "netmask", "gateway"]).findAll { network.containsKey(it) }
+    if (unused && network.containsKey("ipMode")) {
+        throw new IllegalArgumentException("${unused.collect { 'network.' + it }.join(', ')} cannot be used with network.ipMode='${network.ipMode}': address, netmask and gateway need 'static', useDNSFallover needs 'dhcp'.")
+    }
+    if (unused) {
+        throw new IllegalArgumentException("${unused.collect { 'network.' + it }.join(', ')} can only be set with network.ipMode='static'.")
+    }
     if (network.containsKey("wifiPassword") && !network.wifiSsid) {
         throw new IllegalArgumentException("network.wifiPassword requires network.wifiSsid (a password alone joins no network).")
     }
-    if ((network.containsKey("nameserver") || network.containsKey("useDNSFallover")) && !network.containsKey("ipMode")) {
-        throw new IllegalArgumentException("network.nameserver / network.useDNSFallover require network.ipMode (they are only applied as part of an IP-mode change).")
-    }
-    if (!network.containsKey("ipMode") && !network.containsKey("ethernetAutoneg") && !network.wifiSsid) {
-        throw new IllegalArgumentException("network forms no applicable change -- provide at least one of: ipMode, ethernetAutoneg, wifiSsid (the static fields address/netmask/gateway apply only with ipMode='static').")
-    }
 }
 
-// Apply the network config legs in order (ip mode -> ethernet autoneg -> wifi), appending each that
-// succeeds to `applied`. Returns null on full success; on a sub-op failure returns the structured
-// {success:false, error, applied} envelope (applied carries what already committed). Param names RE'd
-// from resources/hub2-source/vue-hub2-network-settings.min.js (ssid/psk for wifi; address/netmask/gateway/nameserver for
-// static; nameserver/useDNSFallover for dhcp).
-private _applyNetworkConfig(network, List applied) {
-    // CONTRACT: every leg here is a fire-and-return GET -- success == the GET returned 2xx. There is
-    // NO response-body inspection and NO state read-back to confirm the change actually took (the hub
-    // exposes no readable post-change value for these), matching the darkMode "200 empty body" setter.
-    // IP mode: static or dhcp.
-    if (network.containsKey("ipMode")) {
-        def mode = network.ipMode?.toString()
+// Apply the network config legs in order (IP mode or DNS -> Ethernet mode -> Wi-Fi), appending each that succeeds to
+// `applied`. Returns null on full success, else the {success:false, error, applied, note} result, with refused:true
+// when the hub answered that it did not make the change. `dns` holds the current settings when the call leaves DNS
+// values out. The GET setters answer 200 with an empty body (ethernetMode with "done") or else the reason; dnsSettings
+// answers {success, message}. The new values are not read back: check with hub_get_info(includeNetwork=true).
+private Map _applyNetworkConfig(Map network, List applied, Map dns) {
+    def legs = []
+    def fallover = network.containsKey("useDNSFallover") ? "${network.useDNSFallover}".equalsIgnoreCase("true") : dns?.useDNSFallover
+    if (network.ipMode?.toString() == "static") {
+        legs << [name: "network.staticIp", keys: ["ipMode"], what: "apply network IP mode 'static'", path: "/hub/advanced/switchToStaticIp",
+                 query: [address: network.address, netmask: network.netmask, gateway: network.gateway, nameserver: network.nameserver]]
+    } else if (network.containsKey("ipMode")) {
+        legs << [name: "network.dhcp", keys: ["ipMode"], what: "apply network IP mode 'dhcp'", path: "/hub/advanced/switchToDhcp",
+                 query: [nameserver: network.containsKey("nameserver") ? network.nameserver : dns.dhcpNameServers.join(", "), useDNSFallover: fallover]]
+    } else if (dns) {
+        // The list of the mode the hub is in; the other one is sent back as it was.
+        def form = [dhcpNameservers: dns.dhcpNameServers.join(", "), staticNameservers: dns.staticNameServers.join(", "), useDNSFallover: fallover]
+        if (network.containsKey("nameserver")) form[dns.ipMode + "Nameservers"] = network.nameserver
+        legs << [name: "network.dns", keys: ["nameserver", "useDNSFallover"].findAll { network.containsKey(it) }, what: "save the DNS settings",
+                 path: "/hub/advanced/dnsSettings", form: form]
+    }
+    if (network.ethernetAutoneg) {
+        legs << [name: "network.ethernetAutoneg", keys: ["ethernetAutoneg"], what: "set the Ethernet mode", ok: "done",
+                 path: "/hub/advanced/network/ethernetMode/" + java.net.URLEncoder.encode(network.ethernetAutoneg.trim(), "UTF-8")]
+    }
+    if (network.wifiSsid) {
+        legs << [name: "network.wifi", keys: ["wifiSsid"], what: "set WiFi network", path: "/hub/advanced/setWiFiNetworkInfo",
+                 query: [ssid: network.wifiSsid, psk: (network.wifiPassword ?: '')]]
+    }
+    // findResult: the first failed leg's result, or null when every leg applied.
+    return legs.findResult { leg ->
+        String failure = null
+        boolean refused = false
         try {
-            if (mode == "static") {
-                hubInternalGet("/hub/advanced/switchToStaticIp", [
-                    address: network.address,
-                    netmask: network.netmask,
-                    gateway: network.gateway,
-                    nameserver: (network.nameserver ?: '')
-                ])
-                applied << "network.staticIp"
-            } else {   // dhcp (validated)
-                def fallover = network.containsKey("useDNSFallover") ? ("${network.useDNSFallover}".equalsIgnoreCase("true")) : false
-                hubInternalGet("/hub/advanced/switchToDhcp",
-                               [nameserver: (network.nameserver ?: ''), useDNSFallover: fallover])
-                applied << "network.dhcp"
+            if (leg.form) {
+                def reply = _parseJsonOrNull(hubInternalPostForm(leg.path, leg.form, 30)?.data)
+                refused = reply instanceof Map && reply.success != true
+                if (!(reply instanceof Map) || refused) failure = reply instanceof Map && reply.message ? reply.message : "no success in the hub's reply"
+            } else {
+                failure = hubInternalGet(leg.path, leg.query)?.toString()?.trim()
+                if (failure == leg.ok) failure = null
+                refused = failure as boolean
             }
         } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings switch IP mode (${mode}) failed", e)
-            return [success: false, error: "Failed to apply network IP mode '${mode}': ${e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + "The hub network was left partially changed; verify connectivity."]
+            mcpLogError("hub-admin", "hub_set_system_settings could not ${leg.what}", e)
+            failure = _hubErrorMessage(e)
         }
-    }
-
-    // Ethernet autonegotiation on/off.
-    if (network.containsKey("ethernetAutoneg")) {
-        def on = "${network.ethernetAutoneg}".equalsIgnoreCase("true")
-        try {
-            hubInternalGet("/hub/advanced/network/ethernetMode/${on ? 'true' : 'false'}")
-            applied << "network.ethernetAutoneg"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings ethernetMode failed", e)
-            return [success: false, error: "Failed to set Ethernet autoneg: ${e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + "The hub network was left partially changed; verify connectivity."]
+        if (failure) {
+            if (network.wifiPassword) failure = failure.replace(network.wifiPassword.toString(), "***")
+            failure = failure.take(200)
+            def missing = legs.drop(legs.indexOf(leg)).collectMany { it.get("keys") }.collect { "network." + it }.join(", ")
+            return [success: false, error: "Failed to ${leg.what}: ${failure}", applied: applied, refused: refused,
+                    note: (applied ? "Already applied: ${applied}. " : "") + "Not applied: ${missing}" +
+                          (refused ? "; the hub refused the change." : " (the failed change may still have landed). Check hub_get_info(includeNetwork=true) before retrying." +
+                              (leg.get("keys") == ["ipMode"] ? " If the IP mode changed, it takes effect at the next reboot." : ""))]
         }
+        applied << leg.name
+        return null
     }
-
-    // WiFi join (ssid/psk -- RE'd param names).
-    if (network.wifiSsid) {
-        try {
-            hubInternalGet("/hub/advanced/setWiFiNetworkInfo",
-                           [ssid: network.wifiSsid, psk: (network.wifiPassword ?: '')])
-            applied << "network.wifi"
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "hub_set_system_settings setWiFiNetworkInfo failed", e)
-            return [success: false, error: "Failed to set WiFi network: ${e.message}", applied: applied,
-                    note: (applied ? "Already applied: ${applied}. " : "") + "The hub network was left partially changed; verify connectivity."]
-        }
-    }
-
-    return null
 }
 
 // Validate an optional lat/long arg: coerce a string to a number and bound the range (-> isError validation result on a
@@ -936,48 +1161,79 @@ def toolUpdateHubMesh(args) {
 }
 
 def toolGetModes() {
-    def currentMode = location.mode
-    def modes = location.modes?.collect { [id: it.id.toString(), name: it.name] }
-    def modeManager = null
-    // Enrich with per-mode icon + Mode Manager state from the HTTP surface (the SDK exposes
-    // neither). Best-effort: fall back to the SDK list if /modes/json can't be read.
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
+    return { wrapped ->
+        def parsed = _modesJson()
+        if (!(parsed instanceof Map)) {
+            // A malformed stored block makes the hub fail /modes/json, so return the block needed to repair it.
+            def stored = _storedModeConditions()
+            boolean readable = stored instanceof Map
+            return [success: false, error: parsed] + (readable ? [easyConditions: stored] : [easyConditionsUnavailable: stored]) +
+                [note: "The hub may be busy or restarting; retry hub_list_modes in a few seconds. " +
+                       (readable ? "If it keeps failing, a malformed value in easyConditions can be the cause: correct it and send the whole block with hub_set_mode_manager(conditions). "
+                                 : "The stored conditions could not be read either, so do not send conditions until a retry returns them: a write replaces the whole block. ") +
+                       "See hub_get_tool_guide(section='hub_admin_write_modes')."]
+        }
+        def currentModeId = parsed.currentModeId?.toString()
+        def modes = parsed.modes.collect { m ->
+            def entry = [id: m?.id?.toString(), name: m?.name, icon: m?.icon]
+            if (m instanceof Map && m.containsKey("conditions")) entry.conditions = m.conditions
+            entry
+        }
+        def result = [currentMode: modes.find { it.id == currentModeId }?.name, currentModeId: currentModeId, modes: modes]
+        // A payload without the manager keys must not read as "manager unset".
+        if (parsed.containsKey("selectedModeManager") || parsed.containsKey("modeManagerAppId")) {
+            def modeManager = [selected: parsed.selectedModeManager, appId: parsed.modeManagerAppId?.toString(),
+                               legacyAppId: parsed.legacyModeManagerAppId?.toString(),
+                               easyModeManagerAppId: parsed.easyModeManagerAppId?.toString()]
+            // The Integrated Mode Manager's per-mode conditions, whichever manager is selected ({} when none).
+            def conditions = _storedModeConditions()
+            if (conditions instanceof Map) modeManager.easyConditions = conditions
+            else modeManager.easyConditionsUnavailable = conditions
+            result.modeManager = modeManager
+        }
+        return result
+    }.call(null)
+}
+
+// GET /modes/json, the Modes page's own read: the parsed Map, or a String saying why it is unusable.
+private _modesJson() {
     try {
         def raw = hubInternalGet("/modes/json")
         def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-        if (parsed instanceof Map) {
-            if (parsed.modes instanceof List) {
-                modes = parsed.modes.collect { [id: it?.id?.toString(), name: it?.name, icon: it?.icon] }
-            }
-            // Only surface modeManager when the payload actually carries it -- a Map that lacks the
-            // manager keys (an error envelope, or a firmware shape change) must NOT yield an all-null
-            // block that masks the read as "manager unset".
-            if (parsed.containsKey("selectedModeManager") || parsed.containsKey("modeManagerAppId")) {
-                modeManager = [selected: parsed.selectedModeManager, appId: parsed.modeManagerAppId?.toString(),
-                               easyModeManagerAppId: parsed.easyModeManagerAppId?.toString()]
-                // The Integrated/built-in Mode Manager's per-mode conditions live at a separate endpoint
-                // that's independent of which manager is selected (returns {} when none are set). Read it
-                // best-effort so callers see the current automation conditions.
-                try {
-                    def craw = hubInternalGet("/modes/easyModeManager/json")
-                    if (craw) modeManager.easyConditions = new groovy.json.JsonSlurper().parseText(craw)
-                } catch (Exception ce) {
-                    mcpLog("debug", "modes", "Integrated Mode Manager conditions unreadable (omitted from modeManager): ${ce.message}")
-                }
-            }
-        }
+        if (parsed instanceof Map && parsed.modes instanceof List) return parsed
+        mcpLog("warn", "modes", "/modes/json did not come back as an object with a modes list")
+        return "The hub's mode list (/modes/json) did not come back as an object with a modes list."
     } catch (Exception e) {
-        mcpLog("warn", "modes", "Could not read /modes/json (using SDK mode list): ${e.message}")
+        String why = _hubErrorMessage(e)
+        mcpLog("warn", "modes", "Could not read /modes/json: ${why}")
+        return "Could not read the hub's mode list (/modes/json): ${why}".toString()
     }
-    def result = [currentMode: currentMode, modes: modes]
-    if (modeManager != null) result.modeManager = modeManager
-    return result
 }
 
-// The mode with this id, else the one with this name: a mode can be named like another mode's id. Null if neither.
+// The Integrated Mode Manager's stored conditions: the parsed Map, or a String saying why they are unusable.
+private _storedModeConditions() {
+    String why = "the hub did not return an object"
+    try {
+        def stored = new groovy.json.JsonSlurper().parseText(hubInternalGet("/modes/easyModeManager/json") ?: "null")
+        if (stored instanceof Map) return stored
+    } catch (Exception e) { why = _hubErrorMessage(e) }
+    mcpLog("warn", "modes", "Integrated Mode Manager conditions unreadable: ${why}")
+    return why
+}
+
+// The mode with this id (a mode can be named like another mode's id), else with this exact name, else with this name in
+// another case. Null if none. The hub accepts a name twice, so a name that fits several modes is refused.
 private _findMode(idOrName) {
     def s = idOrName?.toString()?.trim()
     if (!s) return null
-    return location.modes?.find { it?.id?.toString() == s } ?: location.modes?.find { it?.name?.equalsIgnoreCase(s) }
+    def byId = location.modes?.find { it?.id?.toString() == s }
+    if (byId) return byId
+    def named = location.modes?.findAll { it?.name == s } ?: location.modes?.findAll { it?.name?.equalsIgnoreCase(s) }
+    if (named?.size() > 1) {
+        throw new IllegalArgumentException("'${s}' matches ${named.size()} modes: ${named.collect { "${it.id} (${it.name})" }.join(', ')}. Nothing was changed. Pass the mode's id; to activate a mode that shares its exact name, rename one of them first.")
+    }
+    return named ? named[0] : null
 }
 
 def toolManageMode(args) {
@@ -1003,16 +1259,30 @@ def toolManageMode(args) {
             def mode = _findMode(args?.mode)
             if (!name) throw new IllegalArgumentException("name (the new mode name) is required to rename a mode")
             if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or current name (from hub_list_modes).")
-            def body = args?.icon ? [id: mode.id, name: name, icon: args.icon.toString()] : [id: mode.id, name: name]
-            // The log names the mode as it was before the rename.
-            return _modeWrite("rename", body, (mode.name ?: mode.id).toString(), mode.id)
+            // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
+            return { wrapped ->
+                def body = [id: mode.id, name: name]
+                if (args.icon != null) body.icon = args.icon.toString()
+                else {
+                    // An update without the icon erases the saved one, so send that one back.
+                    def current = _modesJson()
+                    def saved = current instanceof Map ? current.modes.find { it?.id?.toString() == mode.id.toString() } : null
+                    if (saved == null) {
+                        return [success: false, action: "rename", error: "${current instanceof Map ? "The hub's mode list (/modes/json) does not have mode ${mode.id}" : current}. Nothing was changed.".toString(),
+                                note: "A rename without 'icon' first reads the mode's saved icon, because the hub would erase it. Retry after a few seconds, or pass 'icon'. See hub_get_tool_guide(section='hub_admin_write_modes')."]
+                    }
+                    if (saved.icon) body.icon = saved.icon
+                }
+                // The log names the mode as it was before the rename.
+                return _modeWrite("rename", body, (mode.name ?: mode.id).toString(), mode.id)
+            }.call(null)
         case "delete":
             def mode = _findMode(args?.mode)
             if (mode?.id == null) throw new IllegalArgumentException("mode not found: '${args?.mode}'. Pass a mode id or name (from hub_list_modes).")
             requireDestructiveConfirm(args.confirm)
             return _modeDelete(mode.id, (mode.name ?: mode.id).toString())
         case "activate":
-            return _modeActivate(args?.mode?.toString()?.trim())
+            return _modeActivate(args?.mode)
         default:
             throw new IllegalArgumentException("Unknown action '${action}'. Valid: create, rename, delete, activate.")
     }
@@ -1039,6 +1309,8 @@ private Map _modeThrown(String op, String name, Exception e) {
 
 private boolean _modeRefused(parsed) { parsed instanceof Map && parsed.success == false }
 
+private Map _modeUnconfirmed(parsed) { _modeRefused(parsed) ? [:] : [outcomeUnknown: true] }
+
 private _modeWriteResult(String op, parsed) {
     if (parsed instanceof Map && parsed.success == true) {
         // Don't re-read the full mode list here -- that's an extra /modes/json round-trip per write,
@@ -1047,9 +1319,9 @@ private _modeWriteResult(String op, parsed) {
         return [success: true, action: op, note: "Read the updated mode list with hub_list_modes."]
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
-    return [success: false, action: op, error: err ?: "/modes/${op == 'create' ? 'jsonCreate' : 'jsonUpdate'} did not report success",
-            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was changed."
-                : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again."]
+    return [success: false, action: op, error: err ?: "/modes/${op == 'create' ? 'jsonCreate' : 'jsonUpdate'} did not report success"] + _modeUnconfirmed(parsed) +
+           [note: _modeRefused(parsed) ? "Verify the mode name/id; read current modes with hub_list_modes. Nothing was changed. See hub_get_tool_guide(section='hub_admin_write_modes')."
+                : "The ${op} may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_modes')."]
 }
 
 private _modeDelete(modeId, String name) {
@@ -1065,97 +1337,327 @@ private _modeDelete(modeId, String name) {
                 note: "Read the updated mode list with hub_list_modes."]
     }
     def err = (parsed instanceof Map) ? (parsed.message ?: parsed.error) : null
-    return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300),
-            note: _modeRefused(parsed) ? "Verify the mode name/id and Hub Security credentials; read current modes with hub_list_modes. Nothing was deleted."
-                : "The delete may or may not have landed: read the modes with hub_list_modes before trying again."]
+    return [success: false, action: "delete", error: err ?: "/modes/jsonDelete did not report success", response: raw?.take(300)] + _modeUnconfirmed(parsed) +
+           [note: _modeRefused(parsed) ? "Verify the mode name/id; read current modes with hub_list_modes. Nothing was deleted. See hub_get_tool_guide(section='hub_admin_write_modes')."
+                : "The delete may or may not have landed: read the modes with hub_list_modes before trying again. See hub_get_tool_guide(section='hub_admin_write_modes')."]
 }
 
-private _modeActivate(String modeName) {
-    if (!modeName) throw new IllegalArgumentException("mode (the id or name of the mode to activate) is required")
-    def mode = _findMode(modeName)
-    if (!mode) {
-        def available = location.modes?.collect { it.name }
-        throw new IllegalArgumentException("Mode '${modeName}' not found. Available: ${available}")
-    }
-    // The hub activates by name, also from its own Modes page, and takes the first mode with that name.
-    if (mode.id?.toString() == modeName && location.modes.count { it.name == mode.name } > 1) {
-        throw new IllegalArgumentException("Mode ${modeName} shares the name '${mode.name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
-    }
-    def previousMode = location.mode
-    location.setMode(mode.name)
-    return [success: true, action: "activate", previousMode: previousMode, newMode: mode.name,
-            note: "Verify the active mode with hub_list_modes (setMode is a fire-and-return SDK call)."]
+// Activates the way the Modes page does (POST /location/mode/update {modeId}), then reads the active mode back.
+private _modeActivate(target) {
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
+    return { wrapped ->
+        def s = target?.toString()?.trim()
+        if (!s) throw new IllegalArgumentException("mode (the id or name of the mode to activate) is required")
+        def mode = _findMode(s)
+        def modeId = mode?.id
+        if (modeId == null) {
+            throw new IllegalArgumentException("Mode '${s}' not found. Available: ${location.modes?.collect { it.name }}")
+        }
+        def name = mode.name
+        // The hub activates by name, also from its own Modes page, so it cannot pick between modes that share one.
+        if (location.modes.count { it.name == name } > 1) {
+            throw new IllegalArgumentException("Mode ${modeId} shares the name '${name}' with another mode, and the hub can only activate by name. Nothing was changed. Rename one of them, then retry.")
+        }
+        def previousMode = location.mode
+        def result = [success: true, action: "activate", previousMode: previousMode, newMode: name, modeId: modeId.toString()]
+        def failed = [success: false, action: "activate", previousMode: previousMode, requestedMode: name, modeId: modeId.toString()]
+        if (previousMode == name) {
+            result.note = "'${name}' was already the active mode; nothing was sent.".toString()
+            return result
+        }
+        String sendError = null
+        boolean refused = false
+        try {
+            def reply = _modePost("/location/mode/update", [modeId: (modeId instanceof Number) ? modeId : (modeId.toString() as Long)])
+            if (reply instanceof Map && (reply.success == false || reply._unparseable)) {
+                sendError = reply.message ?: reply.error
+                refused = !reply._unparseable
+                mcpLog("warn", "modes", "activate mode ${modeId}: /location/mode/update reported: ${sendError}")
+            }
+        } catch (Exception e) {
+            sendError = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "activate mode ${modeId}: /location/mode/update failed: ${sendError}")
+        }
+        def after = _modesJson()
+        String sent = sendError ? " (the request reported: ${sendError})" : ""
+        if (!(after instanceof Map)) {
+            return failed + [outcomeUnknown: true, error: "The change to '${name}' was attempted${sent} but the active mode could not be read back: ${after}".toString(),
+                             note: "The rules for '${name}' may already have run: check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()]
+        }
+        def nowId = after.currentModeId?.toString()
+        if (nowId == modeId.toString()) return result
+        def nowName = after.modes.find { it?.id?.toString() == nowId }?.name
+        return failed + (refused ? [:] : [outcomeUnknown: true]) + [activeMode: nowName, activeModeId: nowId,
+                         error: "The hub did not switch to '${name}'${sent}; '${nowName}' is active.".toString(),
+                         note: (sendError ? "" : "A Mode Manager or rule may have changed the mode straight back. ") + "Check with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."]
+    }.call(null)
 }
 
 def toolSetModeManager(args) {
-    def manager = args?.manager?.toString()?.trim()?.toLowerCase()
-    def conditions = args?.conditions
-    if (!manager && conditions == null) {
-        throw new IllegalArgumentException("Pass 'manager' (builtIn|legacy|app) and/or 'conditions' (Integrated Mode Manager per-mode conditions, from hub_list_modes.modeManager.easyConditions).")
-    }
-    def result = [success: true]
-    if (manager) {
-        def wireByKey = [builtin: "builtIn", legacy: "legacy", app: "app"]
-        def wire = wireByKey.get(manager)
-        if (!wire) throw new IllegalArgumentException("manager must be one of builtIn, legacy, app")
-        try {
-            def raw = hubInternalGet("/modes/setModeManager/${wire}")
-            def parsed = null
-            try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null } catch (Exception ignore) { }
-            result.manager = wire
-            if (!(parsed instanceof Map && parsed.success == true)) {
-                result.success = false
-                result.error = (parsed instanceof Map ? (parsed.message ?: parsed.error) : null) ?: "/modes/setModeManager did not report success"
-            }
-        } catch (Exception e) {
-            mcpLogError("modes", "setModeManager ${wire} failed", e)
-            return [success: false, error: "Set mode manager failed: ${e.message}", note: "Verify Hub Security credentials."]
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
+    return { wrapped ->
+        def manager = args?.manager?.toString()?.trim()
+        def conditions = args?.conditions
+        if (!manager && conditions == null) {
+            throw new IllegalArgumentException("Pass 'manager' (builtIn|legacy|app|none) and/or 'conditions' (Integrated Mode Manager per-mode conditions, from hub_list_modes.modeManager.easyConditions).")
         }
-    }
-    // If a manager switch was requested and failed, don't apply conditions into whatever manager is
-    // still active -- that would be a confusing partial apply.
-    if (manager && result.success != true) {
-        result.note = "Manager selection failed; conditions were not applied. Read state with hub_list_modes."
+        if (conditions != null && !(conditions instanceof Map)) {
+            throw new IllegalArgumentException("conditions must be a JSON object, the shape of hub_list_modes.modeManager.easyConditions. Nothing was changed.")
+        }
+        // The hub stores any value, and then fails /modes/json when a mode's value is not a list of objects.
+        def malformed = conditions?.findAll { k, v -> v != null && !(v instanceof List && v.every { it instanceof Map }) }?.keySet()
+        if (malformed) {
+            throw new IllegalArgumentException("Each conditions value must be a list of objects ([] or null for none); not so for: ${malformed.join(', ')}. Nothing was changed.")
+        }
+        // The hub answers success for a manager that is not installed, and then runs none. It also stores any condition key.
+        def current = _modesJson()
+        if (!(current instanceof Map)) {
+            if (manager) {
+                return [success: false, error: "${current} Nothing was changed.".toString(), note: "Retry after a few seconds. If it keeps failing, malformed stored conditions can be the cause: send corrected 'conditions' without 'manager'. See hub_get_tool_guide(section='hub_admin_write_modes')."]
+            }
+            // Conditions alone must still go through: they are what repairs a mode list the hub cannot build.
+            current = [modes: location.modes.collect { [id: it.id, name: it.name] }]
+        }
+        def appIdKey = [legacy: "legacyModeManagerAppId", app: "modeManagerAppId"].get(manager)
+        if (appIdKey && !(current.get(appIdKey) as Long)) {
+            throw new IllegalArgumentException("No Mode Manager app of type '${manager}' is installed, so selecting it would leave the hub with no Mode Manager; manager='none' does that on purpose. Nothing was changed.")
+        }
+        // Switching managers enables the chosen Mode Manager app and disables the other.
+        if (manager && manager != current.selectedModeManager) {
+            [current.modeManagerAppId, current.legacyModeManagerAppId].each { _requireUnprotectedAppMutation(it, "switch Mode Managers, because that enables or disables this app") }
+        }
+        if (conditions != null) {
+            def known = current.modes.collectMany { [it.id.toString(), "alt-${it.id}".toString()] } + ["exitAway"]
+            def unknown = conditions.keySet().collect { it.toString() } - known
+            // The hub keeps a deleted mode's conditions, so a block read from it and sent back whole can carry them.
+            if (unknown) {
+                def stored = _storedModeConditions()
+                if (!(stored instanceof Map)) {
+                    return [success: false, error: "Conditions key(s) ${unknown.join(', ')} match no current mode, and the stored conditions could not be read to check them: ${stored}. Nothing was changed.".toString(),
+                            note: "Retry after a few seconds. See hub_get_tool_guide(section='hub_admin_write_modes')."]
+                }
+                unknown -= stored.keySet()
+            }
+            if (unknown) {
+                throw new IllegalArgumentException("Unknown conditions key(s): ${unknown.join(', ')}. Use a mode id, alt-<modeId> or exitAway; the mode ids are ${current.modes.collect { "${it.id} (${it.name})" }.join(', ')}. Nothing was changed.")
+            }
+        }
+        // The hub's condition setters change only when conditions are sent while builtIn runs. Until then an erased
+        // condition still fires and a new one does nothing, so selecting builtIn sends the stored block again.
+        boolean resend = manager == "builtIn" && conditions == null
+        if (resend) {
+            conditions = _storedModeConditions()
+            if (!(conditions instanceof Map)) {
+                return [success: false, error: "The stored conditions, which selecting builtIn has to send again, could not be read: ${conditions}. Nothing was changed.".toString(),
+                        note: "Retry after a few seconds, or send 'conditions' together with manager='builtIn'. See hub_get_tool_guide(section='hub_admin_write_modes')."]
+            }
+        }
+        def result = [success: true]
+        if (manager) {
+            try {
+                def raw = hubInternalGet("/modes/setModeManager/${java.net.URLEncoder.encode(manager, 'UTF-8')}")
+                def parsed = null
+                try { parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null }
+                catch (Exception pe) { mcpLog("warn", "modes", "setModeManager ${manager} answered with something other than JSON: ${pe.message}") }
+                result.manager = manager
+                if (!(parsed instanceof Map && parsed.success == true)) {
+                    result.success = false
+                    if (!(parsed instanceof Map)) { result.outcomeUnknown = true; result.response = raw?.take(300) }
+                    result.error = (parsed instanceof Map ? (parsed.message ?: parsed.error) : null) ?: "/modes/setModeManager did not report success"
+                }
+            } catch (Exception e) {
+                mcpLogError("modes", "setModeManager ${manager} failed", e)
+                return [success: false, outcomeUnknown: true, error: "Set mode manager failed: ${_hubErrorMessage(e)}",
+                        note: "The switch may or may not have landed${conditions != null ? '; the conditions were not applied' : ''}. Check hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."]
+            }
+        }
+        // If a manager switch was requested and failed, don't apply conditions into whatever manager is
+        // still active -- that would be a confusing partial apply.
+        if (manager && result.success != true) {
+            result.note = "The hub did not confirm the manager selection${conditions != null ? '; the conditions were not applied' : ''}. Read the state with hub_list_modes before retrying. See hub_get_tool_guide(section='hub_admin_write_modes')."
+            return result
+        }
+        if (conditions != null) {
+            try {
+                def cres = hubInternalPostJson("/modes/easyModeManager/json", groovy.json.JsonOutput.toJson(conditions))
+                if (cres instanceof Map && cres.success == true) {
+                    result.conditionsUpdated = true
+                } else {
+                    result.success = false
+                    if (!(cres instanceof Map) || cres._unparseable) result.outcomeUnknown = true
+                    result.conditionsError = (cres instanceof Map ? (cres.message ?: cres.error) : null) ?: "Integrated Mode Manager conditions update did not report success"
+                }
+            } catch (Exception e) {
+                mcpLogError("modes", "easyModeManager update failed", e)
+                result.success = false
+                result.outcomeUnknown = true
+                result.conditionsError = "Integrated Mode Manager conditions update failed: ${_hubErrorMessage(e)}"
+            }
+        }
+        if (result.success == false) {
+            result.error = result.conditionsError
+            if (manager) result.partial = true
+            result.note = (manager ? "The Mode Manager was set to ${result.manager}, but its conditions update was not confirmed. " : "") + "Read the state with hub_list_modes, then retry with conditions only. See hub_get_tool_guide(section='hub_admin_write_modes')."
+            return result
+        }
+        result.note = "${resend ? "The stored conditions were sent again, because the hub starts and stops conditions only when they are sent while builtIn is selected. " : ""}Read current manager state + conditions with hub_list_modes (modeManager block).".toString()
+        def sent = conditions?.findAll { k, v -> v }?.collectEntries { k, v -> [(k.toString()): v] }
+        if (!sent) return result
+        // The hub stores a condition it cannot use without an error, so look for the trigger each one should have.
+        def idle = []
+        try {
+            // existingDeviceIds comes only while builtIn is selected.
+            def modes = current.existingDeviceIds ? current : _modesJson()
+            if (!(modes instanceof Map)) throw new IllegalStateException(modes.toString())
+            if ((manager ?: modes.selectedModeManager) != "builtIn") {
+                result.note = "The conditions are stored, but the Integrated Mode Manager is not selected, so they do nothing until this tool selects it with manager='builtIn'."
+                return result
+            }
+            // Each conditions key has its own setter app, with the key in modeId. A condition the hub acts on has a subscription or a job there, named after its place in the list.
+            for (setter in new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/configure/json/${modes.easyModeManagerAppId}")).childApps) {
+                def app = _installedAppStatus(setter.id.toString())
+                String key = app.appState.find { it.name == "modeId" }?.value
+                def triggers = ((app.eventSubscriptions ?: []) + (app.scheduledJobs ?: []))*.handler
+                sent.remove(key)?.eachWithIndex { cond, i ->
+                    // daysOfWeek only limits the mode's other conditions. Nothing the hub returns says so.
+                    if (cond.triggerType != "daysOfWeek" && !triggers.contains("checkTriggers_" + i)) {
+                        // The ids are in deviceIds, and again in the list for the device type.
+                        def ids = cond.findAll { k, v -> v instanceof List && k != "daysOfWeek" }.values().flatten()*.toString().findAll { it.isInteger() }.unique()
+                        def gone = modes.existingDeviceIds ? ids - modes.existingDeviceIds*.toString() : []
+                        idle << "${key}[${i}] (${cond.triggerType}${gone ? ", not on the hub: device ${gone.join(', ')}" : ""})"
+                    }
+                }
+                if (!sent) break
+            }
+            // The hub keeps a deleted mode's conditions, but no setter for them.
+            def unseen = sent.keySet().findAll { k -> k == "exitAway" || modes.modes.any { it.id.toString() == k - "alt-" } }
+            if (unseen) throw new IllegalStateException("no mode setter was found for ${unseen.join(', ')}")
+            if (idle) result.note = "Every other condition has a trigger, except daysOfWeek, which has none and is not checked."
+        } catch (Exception e) {
+            String why = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "Could not check the saved Mode Manager conditions: ${why}")
+            result.outcomeUnknown = true
+            result.note = "The hub stored the conditions, but whether it can use each one could not be checked (${why}). Send them again to check, or see the Modes page in the hub UI.".toString()
+        }
+        if (idle) {
+            result.putAll([success: false, partial: true, note: "${result.note} Compare each condition named with hub_get_tool_guide(section='hub_admin_write_modes'), then send the whole block again.".toString()])
+            result.error = result.conditionsError = "The hub stored the conditions in place of the old ones, but it set no trigger for these, so they never change the mode: ${idle.join(', ')}.".toString()
+        }
         return result
-    }
-    if (conditions != null) {
-        try {
-            def cres = hubInternalPostJson("/modes/easyModeManager/json", groovy.json.JsonOutput.toJson(conditions))
-            if (cres instanceof Map && cres.success == true) {
-                result.conditionsUpdated = true
-            } else {
-                result.success = false
-                result.conditionsError = (cres instanceof Map ? (cres.message ?: cres.error) : null) ?: "Integrated Mode Manager conditions update did not report success"
-            }
-        } catch (Exception e) {
-            mcpLogError("modes", "easyModeManager update failed", e)
-            result.success = false
-            result.conditionsError = "Integrated Mode Manager conditions update failed: ${e.message}"
-        }
-    }
-    result.note = "Read current manager state + conditions with hub_list_modes (modeManager block)."
-    return result
+    }.call(null)
 }
 
 def toolGetHsmStatus() {
-    def hsmStatus = location.hsmStatus
-    def hsmAlerts = location.hsmAlert
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
+    return { wrapped ->
+        def status = location.hsmStatus
+        if (status == null) return [status: null, note: _hsmMissingNote()]
+        def result = [status: status]
+        try {
+            def hsm = _hsmRead()
+            if (hsm.stuck) {
+                // The exit delay's job is also gone for a moment when the delay ends.
+                pauseExecution(500)
+                hsm = _hsmRead()
+            }
+            result.status = hsm.status
+            if (hsm.disabled) result.disabled = true
+            if (hsm.stateError) result.stateError = "HSM's own state could not be read, so an alert may be active: ${hsm.stateError}. Retry, or check the HSM app in the hub UI.".toString()
+            else result.monitoring = hsm.monitoring
+            if (!hsm.stateError || hsm.activeAlert) result.activeAlert = hsm.activeAlert
+            if (hsm.exitDelayEnds) result.exitDelayEnds = hsm.exitDelayEnds
+            result.rules = hsm.rules
+            if (hsm.notes) result.note = hsm.notes.join(" ")
+        } catch (Exception e) {
+            String why = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "Could not read the HSM app: ${why}")
+            result.stateError = "The HSM app and its rules could not be read, so an alert may be active: ${why}. Retry, or check the HSM app in the hub UI.".toString()
+        }
+        // HSM sends an alert only as a location event, and location.hsmAlert stays null, so ask the hub for the newest one.
+        try {
+            def alert = getLocationEventsSince("hsmAlert", new Date(0), [max: 1])?.find { it }
+            result.lastAlert = !alert ? null : [value: alert.value, date: alert.date?.format("yyyy-MM-dd'T'HH:mm:ss.SSSZ"),
+                                                description: _devicePublicAttributeValue("hsmAlert", alert.descriptionText?.toString())]
+        } catch (Exception e) {
+            String why = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "Could not read the last HSM alert: ${why}")
+            result.lastAlertError = "The last alert could not be read, so there may have been one: ${why}. Retry, or check hub_get_logs(mode='locationEvents').".toString()
+        }
+        return result
+    }.call(null)
+}
 
-    return [
-        status: hsmStatus,
-        // Interpret a null/empty status so callers don't see a bare null (HSM may
-        // be disabled, or hasn't reported a status yet). Known values: disarmed,
-        // armedAway, armedHome, armedNight.
-        statusText: hsmStatus ?: "unknown — HSM may be disabled or has not reported a status yet",
-        alert: hsmAlerts,
-        // Renamed from the overloaded `modes`: these are the HSM ARM commands for
-        // hub_set_hsm, NOT hub Day/Night/Away location modes (a separate concept).
-        armCommands: ["disarm", "armAway", "armHome", "armNight"]
-    ]
+// HSM and its rules from the hub's app API. Only HSM's status page has its own alert, exit delay and subscriptions;
+// stateError says why that page could not be read. Throws when the hub has no HSM app or its rules cannot be read.
+private Map _hsmRead() {
+    return { wrapped ->
+        def id = getInstalledAppIds("hubitat", "Hubitat\u00ae Safety Monitor", null)?.find { it }
+        if (!id) throw new IllegalStateException("the hub lists no HSM app")
+        // One map per rule, its id to its name. A rule that was never opened is not in it.
+        def names = [:]
+        getLocationVariableValues("HSMruleList")?.each { it.each { k, v -> names.put(k.toString(), v) } }
+        def hsm = [id: id.toString(), disabled: getAppByAppId(id as Long)?.disabled == true, notes: [], off: []]
+        def alerting = []
+        hsm.rules = getChildAppsByParentId(id as Long).collect { rule ->
+            def own = rule.getState()
+            // The hub's child app object has no disabled flag of its own.
+            def off = getAppByAppId(rule.id as Long)?.disabled == true ? [disabled: true] : [:]
+            def entry = [id: rule.id.toString(), name: names.get(rule.id.toString()) ?: rule.name]
+            if (own?.alerting == true) alerting << entry + [device: own.lastEvtName, value: own.lastEvtValue] + off
+            entry + [armed: own?.armed == true] + off
+        }
+        def alert = null
+        try {
+            def page = _installedAppStatus(hsm.id)
+            def own = page.appState.collectEntries { [(it.name): it.value] }
+            hsm.own = own
+            // which, alertDevice and alertValue keep the last alert after it ends, so they count only while a flag is set.
+            if (own.alerting == true || own.delayedAlerts == true) {
+                alert = [type: own.which, device: own.alertDevice, value: own.alertValue]
+                if (own.alerting != true) alert.pending = true
+            }
+            // One job per intrusion mode, such as delayArmAwayH.
+            hsm.exitDelayEnds = page.scheduledJobs?.find { it.handler?.startsWith("delayArm") }?.nextRunTime
+            // HSM subscribes to a sensor only while it monitors it, and its rules subscribe on their own. Its arm, disarm and cancel buttons are subscriptions too.
+            def watched = hsm.disabled ? [] : (page.eventSubscriptions ?: []).findAll { sub -> sub.type == "DEVICE" && ["smoke", "water", "intrusion"].any { sub.handler?.startsWith(it) } }
+            hsm.monitoring = watched*.name.unique()
+            // hasSmoke and hasWater describe the sensors chosen; empty means none. A carbon monoxide sensor has the smoke handler.
+            if (!hsm.disabled) hsm.off = ["smoke", "water"].findAll { kind -> own.get("has" + kind.capitalize())?.toString()?.trim() && !watched.any { it.handler?.startsWith(kind) } }
+        } catch (Exception e) {
+            hsm.stateError = _hubErrorMessage(e)
+            mcpLog("warn", "modes", "Could not read HSM's own state: ${hsm.stateError}")
+        }
+        if (alerting) alert = (alert ?: [type: "Rule"]) + [rules: alerting]
+        hsm.activeAlert = alert
+        hsm.status = location.hsmStatus
+        // The delay can end between the two reads.
+        if (!hsm.status.toString().startsWith("arming")) hsm.exitDelayEnds = null
+        // The status stays arming... when the exit delay was cancelled, and HSM then never arms.
+        hsm.stuck = !hsm.stateError && hsm.status.toString().startsWith("arming") && !hsm.exitDelayEnds
+        if (hsm.disabled) hsm.notes << "The HSM app is disabled, so its intrusion, smoke and water monitoring is off and it ignores every command, whatever status says. Armed HSM rules still alert. Enable it with hub_set_app_disabled(appId: ${hsm.id}, disabled: false).".toString()
+        else if (hsm.stuck) hsm.notes << "HSM reports '${hsm.status}', but no exit delay is running, so it will not arm: send disarm first, then arm it again.".toString()
+        if (hsm.off) hsm.notes << "HSM is not monitoring ${hsm.off.join(' or ')} now: send ${hsm.status == "allDisarmed" ? "disarm" : "disarmAll and then disarm (disarm alone does not help)"} to turn that back on.".toString()
+        return hsm
+    }.call(null)
+}
+
+private Map _installedAppStatus(String id) {
+    def app = null
+    // The state is empty for a moment while the app is saving it.
+    for (int i = 0; i < 4 && !app?.appState; i++) {
+        if (i) pauseExecution(250)
+        app = new groovy.json.JsonSlurper().parseText(hubInternalGet("/installedapp/statusJson/${id}", null, 10))
+    }
+    if (!app.appState) throw new IllegalStateException("the hub returned no state for app ${id}")
+    return app
+}
+
+private String _hsmMissingNote() {
+    return "HSM is not installed or not set up. In the hub UI add it (Apps > Add Built-In App > Hubitat Safety Monitor), choose what it monitors and click Done. See hub_get_tool_guide(section='hub_admin_write_modes')."
 }
 
 // READ the hub's current network configuration -- the `network` block hub_get_info(includeNetwork=true)
-// folds in, and the read counterpart of hub_set_system_settings(network:...). Reads GET
+// folds in; hub_set_system_settings also reads it, to fill in the DNS values a call leaves out. Reads GET
 // /hub2/networkConfiguration (the JSON the Settings -> Network page loads via
 // reloadNetworkConfiguration()/processNetworkConfiguration(); field names RE'd from
 // resources/hub2-source/vue-hub2-network-settings.min.js, see that folder's README endpoint inventory). SECURITY: the
@@ -1170,34 +1672,34 @@ private Map _readHubNetworkSettings() {
     try {
         raw = hubInternalGet("/hub2/networkConfiguration")
     } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration request failed: ${e.message}")
+        mcpLog("warn", "server", "/hub2/networkConfiguration request failed: ${e.message}")
         return [success: false,
                 error: "Could not read network configuration (/hub2/networkConfiguration): ${e.message}",
-                note: "The endpoint was unreachable or the firmware predates it; verify the hub responds. " +
-                      "See hub_get_tool_guide(section='hub_admin_write_system')."]
+                note: "The endpoint was unreachable; verify the hub responds. " +
+                      "See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     if (!raw?.trim()) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration returned an empty body")
+        mcpLog("warn", "server", "/hub2/networkConfiguration returned an empty body")
         return [success: false,
                 error: "The /hub2/networkConfiguration response was empty.",
                 note: "The hub may be busy or mid-reboot; retry shortly. " +
-                      "See hub_get_tool_guide(section='hub_admin_write_system')."]
+                      "See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     def parsed
     try {
         parsed = new groovy.json.JsonSlurper().parseText(raw)
     } catch (Exception e) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration body did not parse as JSON: ${e.message}")
+        mcpLog("warn", "server", "/hub2/networkConfiguration body did not parse as JSON: ${e.message}")
         return [success: false,
                 error: "The /hub2/networkConfiguration response did not parse as JSON: ${e.message}",
                 note: "The hub returned a non-JSON body (transient error or a changed response shape); retry. " +
-                      "See hub_get_tool_guide(section='hub_admin_write_system')."]
+                      "See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     if (!(parsed instanceof Map)) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration parsed to a non-object shape")
+        mcpLog("warn", "server", "/hub2/networkConfiguration parsed to a non-object shape")
         return [success: false,
                 error: "Unexpected /hub2/networkConfiguration response; it parsed as JSON but not as an object.",
-                note: "The endpoint returned an unrecognized shape. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                note: "The endpoint returned an unrecognized shape. See hub_get_tool_guide(section='hub_admin_settings')."]
     }
     // An empty or error object ({} or {success:false,...}) would otherwise project to success:true with
     // every field null and dnsList:[] -- indistinguishable from a real "no DNS". Require at least one
@@ -1207,10 +1709,10 @@ private Map _readHubNetworkSettings() {
                      "lanAutoneg", "hasEthernet", "hasWiFi", "wifiNetwork", "wifiDriversInstalled",
                      "restartBonjourOnSchedule", "hubVersion"]
     if (!knownKeys.any { parsed.containsKey(it) }) {
-        mcpLog("warn", "server", "hub_get_info includeNetwork: /hub2/networkConfiguration had none of the expected network keys")
+        mcpLog("warn", "server", "/hub2/networkConfiguration had none of the expected network keys")
         return [success: false,
                 error: "The /hub2/networkConfiguration response carried none of the expected network fields.",
-                note: "The hub returned an empty or unexpected object (transient error or a changed response shape); retry. See hub_get_tool_guide(section='hub_admin_write_system')."]
+                note: "The hub returned an empty or unexpected object (transient error or a changed response shape); retry. See hub_get_tool_guide(section='hub_admin_settings')."]
     }
 
     // Normalize a DNS list the hub may send as an array OR a comma/space-joined string into a clean list.
@@ -1248,25 +1750,236 @@ private Map _readHubNetworkSettings() {
         restartBonjourOnSchedule: parsed.restartBonjourOnSchedule,
         hubVersion: parsed.hubVersion,
         note: "The Wi-Fi password is never returned (wifiSsid only). The current LAN address is reported as localIP on hub_get_info. Change these with hub_set_system_settings(network:...). " +
-              "See hub_get_tool_guide(section='hub_admin_write_system')."
+              "See hub_get_tool_guide(section='hub_admin_settings')."
     ]
 }
 
-def toolSetHsm(armCommand) {
-    def validCommands = ["armAway", "armHome", "armNight", "disarm"]
-    if (!validCommands.contains(armCommand)) {
-        throw new IllegalArgumentException("Invalid HSM arm command: ${armCommand}. Valid commands: ${validCommands}")
-    }
-
-    // Capture current status BEFORE sending the change event
-    def previousStatus = location.hsmStatus ?: "unknown"
-    sendLocationEvent(name: "hsmSetArm", value: armCommand)
-
-    return [
-        success: true,
-        previousStatus: previousStatus,
-        newMode: armCommand
-    ]
+def toolSetHsm(args) {
+    // Closure body: its call sites stay out of the app class, which is near its constant-pool budget.
+    return { wrapped ->
+        def cmd = args?.armCommand?.toString()?.trim()
+        def valid = _getAllToolDefinitions_partSystem().find { it.name == "hub_set_hsm" }.inputSchema.properties.armCommand.enum
+        if (!valid.contains(cmd)) {
+            throw new IllegalArgumentException("Invalid HSM arm command: ${cmd}. Valid commands: ${valid.join(', ')}")
+        }
+        def previous = location.hsmStatus
+        if (previous == null) {
+            return [success: false, armCommand: cmd, error: "Hubitat Safety Monitor has no status, so nothing was sent.",
+                    note: _hsmMissingNote()]
+        }
+        def targets = _hsmArmTargets()[cmd]
+        // These act on intrusion only. disarm is not one: it can also arm HSM's rules.
+        boolean armsIntrusion = cmd in ["armAway", "armHome", "armNight"]
+        def hsm = null
+        String unread = null
+        def read = {
+            try {
+                hsm = _hsmRead()
+                unread = hsm.stateError
+            } catch (Exception e) {
+                hsm = null
+                unread = _hubErrorMessage(e)
+            }
+        }
+        read()
+        def result = [success: false, armCommand: cmd, previousStatus: previous, status: previous]
+        if (hsm?.disabled) return result + [disabled: true, error: "The HSM app is disabled, so it would ignore ${cmd}. Nothing was sent.".toString(), note: hsm.notes.join(" ")]
+        String exitDelay = "HSM is in its exit delay and not armed yet; confirm with hub_get_hsm_status."
+        // Only a repeated arm command is skipped: disarmed can hide an active alert, and allDisarmed rules armed again.
+        if (armsIntrusion && targets.contains(previous)) {
+            if (hsm?.stuck) {
+                // The exit delay's job is also gone for a moment when the delay ends.
+                pauseExecution(500)
+                read()
+            }
+            if (hsm?.stuck) return result + [error: "HSM is stuck in '${previous}' without an exit delay, so ${cmd} would not arm it. Nothing was sent.".toString(), note: hsm.notes.join(" ")]
+            result.putAll([success: true, status: location.hsmStatus])
+            if (hsm?.exitDelayEnds) result.exitDelayEnds = hsm.exitDelayEnds
+            if (unread) result.outcomeUnknown = true
+            result.note = (["HSM was already ${previous}; nothing was sent."] + (result.status.toString().startsWith("arming") ? [exitDelay] : []) +
+                (unread ? ["HSM's own state could not be read (${unread}), so the app may be disabled."] : hsm.notes)).join(" ").toString()
+            return result
+        }
+        def protectedIds = _protectedAppIds() - app?.id?.toString()
+        if (protectedIds) {
+            if (!hsm) {
+                return [success: false, armCommand: cmd, error: "The HSM app and its rules could not be read to check Protected apps: ${unread}. Nothing was sent.".toString(),
+                        note: "Retry after a few seconds; if it keeps failing, use the HSM app in the hub UI. See hub_get_tool_guide(section='hub_admin_write_modes')."]
+            }
+            ([hsm.id] + (armsIntrusion ? [] : hsm.rules*.id)).eachWithIndex { id, i ->
+                _requireUnprotectedAppMutation(id, "send ${cmd} to HSM${i ? ", which acts on this HSM rule (hub_get_tool_guide section 'hub_admin_write_modes')" : ""}", protectedIds)
+            }
+        }
+        if (armsIntrusion) {
+            // HSM ignores an arm command for a mode with no sensors chosen. Its state describes each mode's sensors in
+            // hasAway, hasHome and hasNight: an empty text is a mode that is not set up.
+            String mode = cmd.substring(3)
+            def sensors = hsm?.own?.get("has" + mode)
+            if (hsm?.own && sensors == null) unread = "its state has no has${mode} value"
+            else if (hsm?.own && !sensors.toString().trim()) {
+                return result + [error: "HSM has no sensors chosen for Intrusion-${mode}, so it cannot arm that mode. Nothing was sent.".toString(),
+                        note: "In the HSM app in the hub UI, open Intrusion-${mode}, choose its sensors and click Done. See hub_get_tool_guide(section='hub_admin_write_modes').".toString()]
+            }
+        }
+        // Send the command anyway: the status read afterwards still shows whether HSM armed.
+        String unchecked = unread
+        if (unchecked) mcpLog("warn", "modes", "hub_set_hsm ${cmd}: could not read the HSM app's state: ${unchecked}")
+        boolean endsAlert = cmd == "disarm" || cmd == "cancelAlerts"
+        // Whether the command should leave the rules armed; null when that is not its job.
+        Boolean arms = [armRules: true, armAll: true, disarmRules: false, disarmAll: false].get(cmd)
+        def armedBefore = hsm?.rules?.findAll { it.armed }*.id
+        boolean wasStuck = hsm?.stuck == true
+        // HSM lists its rules in hasCustom when its own page opens. Until then disarm, armAll and disarmAll leave them alone.
+        def unlisted = { hsm?.own && !hsm.own.hasCustom?.toString()?.trim() }
+        // HSM arms its rules on disarm when it has none on record as armed.
+        boolean rulesDue = cmd == "disarm" && hsm?.own?.rulesArmed != true && !unlisted()
+        long sentAt = now()
+        // The hub's own cut is by the whole second, so it can return the events of the command before.
+        def since = { name -> (getLocationEventsSince(name, new Date(sentAt), [max: 200]) ?: []).findAll { it && it.date.time >= sentAt } }
+        sendLocationEvent(name: "hsmSetArm", value: cmd)
+        def status = null
+        def reported = []          // HSM's armedRule and disarmedRule events since the command, newest first
+        boolean rulesDone = false  // HSM ends each round of those events with an hsmSetArm event of its own
+        boolean settling = false   // everything the command must do shows; HSM may still be busy with its rules
+        String unsure = null       // what the wait did not show, when that leaves the outcome open
+        String noEvents = null
+        def reached = { targets == null || targets.contains(status) }
+        def left = { hsm.rules.findAll { it.armed != arms && !it.disabled } }
+        // Whether the command has taken effect; null when HSM could not be read to tell.
+        def landed = {
+            settling = false
+            unsure = null
+            status = location.hsmStatus
+            if (!reached()) return false
+            read()
+            if (armsIntrusion) return hsm?.stuck ? false : unread && status.toString().startsWith("arming") ? null : true
+            if (!hsm) return null
+            try {
+                reported = since("hsmRules")
+                rulesDone = since("hsmSetArm").any { it.descriptionText == "hsmEvent" && it.value?.endsWith("Rules") }
+                noEvents = null
+            } catch (Exception e) {
+                noEvents = _hubErrorMessage(e)
+            }
+            if (endsAlert && hsm.activeAlert || arms != null && left()) return false
+            settling = true
+            def active = hsm.rules.findAll { !it.disabled }
+            boolean rulesMoved = reported || armedBefore != null && hsm.rules.findAll { it.armed }*.id != armedBefore
+            // Without the events only the rules' own state can show that HSM is done.
+            boolean done = rulesDone || noEvents && (arms != null || active.every { it.armed })
+            // armRules and disarmRules always end with that event. disarm arms the rules just after the status changes.
+            if (!done && (rulesMoved || active && (cmd.endsWith("Rules") || rulesDue))) {
+                if (cmd == "disarm") unsure = "HSM did not show within a few seconds that it was done arming its rules"
+                return false
+            }
+            if (cmd == "disarm" && previous == "allDisarmed" && hsm.off) return false
+            if (cmd == "cancelAlerts" && hsm.exitDelayEnds) {
+                unsure = "the exit delay is still running"
+                return false
+            }
+            return unread ? null : true
+        }
+        // HSM applies the command asynchronously: a status shows within about 2 s, and a rule takes up to a second, so
+        // each new rule event starts the wait again.
+        def ok = null
+        def settle = {
+            ok = landed()
+            long giveUp = now() + 30000
+            for (int i = 0; ok == false && i < (armsIntrusion ? 8 : 16) && now() < giveUp; i++) {
+                pauseExecution(250)
+                int seen = reported.size()
+                ok = landed()
+                if (reported.size() > seen) i = -1
+            }
+            // Without the status, the last read is from before the command. The status can also show during this read.
+            if (!reached()) {
+                read()
+                ok = landed()
+            }
+            if (ok == false && settling) ok = unread || unsure ? null : true
+            // The exit delay's job is also gone for a moment when the delay ends.
+            if (cmd == "cancelAlerts" && hsm?.stuck) {
+                pauseExecution(500)
+                read()
+                status = location.hsmStatus
+            }
+        }
+        settle()
+        def names = { list -> list*.name.join(", ") }
+        def notes = []
+        // HSM skips an alerting rule it no longer has on record. Each rule also listens for its own cancel event.
+        def skipped = ok == false && endsAlert && reached() ? hsm?.activeAlert?.rules?.findAll { !it.disabled } : null
+        if (skipped) {
+            skipped.each { sendLocationEvent(name: "cancelRule", value: it.id) }
+            settle()
+            notes << "HSM did not end the alert of these rules, so each was cancelled on its own: ${names(skipped)}."
+        }
+        if (unread || noEvents) mcpLog("warn", "modes", "hub_set_hsm ${cmd}: could not read what HSM did: ${unread ?: noEvents}")
+        result.putAll([success: ok != false, status: status])
+        if (hsm?.activeAlert) result.activeAlert = hsm.activeAlert
+        def told = { value -> reported.findAll { it.value == value }.reverse().collect { event ->
+            String id = new groovy.json.JsonSlurper().parseText(event.data).appId
+            hsm?.rules?.find { it.id == id }?.name ?: id
+        } }
+        def armed = told("armedRule")
+        def disarmed = told("disarmedRule")
+        if (armed) result.rulesArmed = armed
+        if (disarmed) result.rulesDisarmed = disarmed
+        // With Arming Alerts set up, HSM answers an arm command it refuses with an arming alert.
+        boolean refused = false
+        if (ok == false && armsIntrusion) {
+            read()
+            try { refused = since("hsmAlert").any { it.value == "arming" } }
+            catch (Exception e) { unread = _hubErrorMessage(e) }
+            if (hsm?.activeAlert) result.activeAlert = hsm.activeAlert
+        }
+        def alert = hsm?.activeAlert
+        def off = alert?.rules?.findAll { it.disabled }
+        if (refused) {
+            result.error = "HSM refused ${cmd}: ${alert?.type == "Arming" ? "${alert.device} is ${alert.value}" : "a sensor is open"}.".toString()
+            notes << "Clear that sensor and send ${cmd} again. The refusal is an active HSM alert, which cancelAlerts ends. See hub_get_tool_guide(section='hub_admin_write_modes')."
+        } else if (hsm?.stuck && (armsIntrusion || cmd == "cancelAlerts" && !wasStuck)) {
+            result.success = false
+            result.error = "HSM reports '${status}' after ${cmd}, but no exit delay is running, so it will not arm.${ok == false && alert ? " An alert is also still active." : ""}".toString()
+        } else if (ok == false) {
+            // Without a rule event HSM left the rules alone, or has not started on them. It leaves them when it has not listed them, or its own record already says so.
+            boolean alone = cmd.endsWith("All") && !reported && reached()
+            boolean certain = alone && !noEvents && (unlisted() || hsm.own?.rulesArmed == arms)
+            if (endsAlert && off && off.size() == alert.rules.size() && alert.type == "Rule" && reached()) {
+                result.error = "${cmd} did not end the alert of these HSM rules, because they are disabled: ${names(off)}.".toString()
+                notes << "Enable them with hub_set_app_disabled, then send ${cmd} again."
+            } else if (certain) {
+                result.error = "HSM left these rules ${arms ? "disarmed" : "armed"} after ${cmd}: ${names(left())}.".toString()
+                notes << "Send ${arms ? "armRules" : "disarmRules"} to ${arms ? "arm" : "disarm"} them; ${cmd} again will not."
+            } else {
+                result.outcomeUnknown = true
+                result.error = (!reached() ? "HSM reports '${status}' after ${cmd}, not ${targets.join(' or ')}." :
+                    "HSM's state does not show that ${cmd} took effect: ${endsAlert ? "an alert is still active" : "HSM rules ${arms ? "not" : "still"} armed: ${names(left())}"}.").toString()
+                notes << "HSM may have refused the command or still be working on it. ${(unread ?: unchecked) ? "HSM's own state could not be checked (${unread ?: unchecked}). " : ""}Check hub_get_hsm_status, and the HSM app in the hub UI, before retrying${alone ? " with ${arms ? "armRules" : "disarmRules"}" : ""}. See hub_get_tool_guide(section='hub_admin_write_modes')."
+                if (off) notes << "HSM does not end the alert of a disabled rule: ${names(off)}."
+            }
+        } else if (ok == null) {
+            result.outcomeUnknown = true
+            String gap = unread ? "${hsm ? "HSM's own state" : "the HSM app and its rules"} could not be read (${unread}), so " +
+                (armsIntrusion ? "whether its exit delay is running is not confirmed" : "an alert may still be active${hsm ? "" : " and its rules are not confirmed"}") : unsure
+            notes << "${cmd} was sent and HSM reports '${status}', but ${gap}; check hub_get_hsm_status."
+        } else if (status.toString().startsWith("arming") && !hsm?.stuck) {
+            notes << exitDelay
+            if (hsm?.exitDelayEnds) result.exitDelayEnds = hsm.exitDelayEnds
+        }
+        if (ok != false && hsm) {
+            def disabled = arms == null ? [] : hsm.rules.findAll { it.armed != arms && it.disabled }
+            if (arms && !hsm.rules) notes << "HSM has no rules, so ${cmd} had none to arm."
+            if (disabled) notes << "HSM does not ${arms ? "arm" : "disarm"} a disabled rule, so these did not change: ${names(disabled)}."
+            if (cmd == "disarm" && armed) notes << "disarm also armed HSM rules. Send disarmRules to disarm them again."
+            else if (cmd == "disarm" && !unsure && hsm.rules && !hsm.rules.any { it.armed }) notes << "No HSM rule is armed. Send armRules to arm them."
+            if (hsm.off && (cmd == "disarm" || cmd == "armAll")) result.partial = true
+        }
+        if (noEvents) notes << "HSM's rule events could not be read (${noEvents}); see rules in hub_get_hsm_status."
+        if (hsm) notes.addAll(hsm.notes)
+        if (notes) result.note = notes.join(" ").toString()
+        return result
+    }.call(null)
 }
 
 // hub_create_backup (toolCreateHubBackup) + backupResponseSink moved to McpItemBackupsLib
@@ -1275,11 +1988,7 @@ def toolSetHsm(armCommand) {
 
 def toolRebootHub(args) {
     // A non-boolean option would reboot without it, so it is refused before the reboot.
-    ["rebuildDatabase", "purgeLogs"].each { String opt ->
-        if (args[opt] != null && !(args[opt] instanceof Boolean)) {
-            throw new IllegalArgumentException("${opt} must be true or false (got '${args[opt]}')")
-        }
-    }
+    _requireBooleanOptions(args, ["rebuildDatabase", "purgeLogs"])
     requireDestructiveConfirm(args.confirm)
 
     boolean rebuildDatabase = args.rebuildDatabase == true
@@ -1287,13 +1996,12 @@ def toolRebootHub(args) {
     mcpLog("warn", "hub-admin", "Hub reboot initiated by MCP${rebuildDatabase ? ' with database rebuild' : ''}${purgeLogs ? ' with past-log purge' : ''}")
 
     try {
-        def responseText = _hubReboot(rebuildDatabase, purgeLogs)
+        _hubReboot(rebuildDatabase, purgeLogs)
         Map out = [
             success: true,
             message: "Hub reboot initiated. The hub will be unreachable for 1-3 minutes.",
             lastBackup: formatTimestamp(state.lastBackupTimestamp),
-            warning: "All automations and device communications will stop during reboot. The hub will restart automatically.",
-            response: responseText?.take(500)
+            warning: "All automations and device communications will stop during reboot. The hub will restart automatically."
         ]
         if (rebuildDatabase) out.rebuildDatabase = true
         if (purgeLogs) out.purgeLogs = true
@@ -1302,9 +2010,8 @@ def toolRebootHub(args) {
         mcpLogError("hub-admin", "Hub reboot failed", e)
         return [
             success: false,
-            isError: true,
             error: "Reboot failed: ${e.message}",
-            note: "If the request reached the hub it may already be restarting: wait 3 minutes and check hub_get_info before trying again. Otherwise check Hub Security credentials or reboot from the Hubitat web UI at Settings → Reboot Hub."
+            note: "If the request reached the hub it may already be restarting: wait 3 minutes and check hub_get_info before trying again. Otherwise reboot from the Hubitat web UI at Settings → Reboot Hub."
         ]
     }
 }
@@ -1321,20 +2028,19 @@ def toolShutdownHub(args) {
     mcpLog("warn", "hub-admin", "Hub SHUTDOWN initiated by MCP -- hub will NOT restart automatically")
 
     try {
-        def responseText = hubInternalPost("/hub/shutdown")
+        hubInternalPost("/hub/shutdown")
         return [
             success: true,
             message: "Hub shutdown initiated. The hub will power off and will NOT restart automatically.",
             lastBackup: formatTimestamp(state.lastBackupTimestamp),
-            warning: "The hub is powering down. To restart, you must physically unplug and replug the hub power cable. ALL smart home functionality will stop until the hub is manually restarted.",
-            response: responseText?.take(500)
+            warning: "The hub is powering down. To restart, you must physically unplug and replug the hub power cable. ALL smart home functionality will stop until the hub is manually restarted."
         ]
     } catch (Exception e) {
         mcpLogError("hub-admin", "Hub shutdown failed", e)
         return [
             success: false,
             error: "Shutdown failed: ${e.message}",
-            note: "The shutdown command could not be sent. Check Hub Security credentials or try shutting down manually from the Hubitat web UI."
+            note: "If the request reached the hub it may already be shutting down: check whether hub_get_info still answers. If it does, shut the hub down from the Hubitat web UI (Settings > Shutdown) instead."
         ]
     }
 }
@@ -1469,49 +2175,96 @@ def handleUpdateCheckResponse(resp, data) {
     }
 }
 
-// hub_update_firmware: install the hub's pending platform/firmware update via the cloud-update
-// endpoints (/hub/cloud/updatePlatform downloads + installs; the hub reboots itself when the install
-// completes). statusOnly polls /hub/cloud/checkUpdateStatus without applying. The pending-update read
-// lives in hub_get_info (platformUpdate); this tool also runs the live /hub/cloud/checkForUpdate.
+// hub_update_firmware: install the hub's pending platform update the way its Settings page does:
+// read whether the hub can update, then the cloud check, then GET /hub/cloud/updatePlatform for that version
+// on this hub only (allHubs=false). The hub downloads, installs and reboots itself. Install progress is
+// hub_get_info(includeUpdateStatus=true).
 def toolUpdateFirmware(args) {
-    if (args?.statusOnly == true) {
-        try {
-            def st = hubInternalGet("/hub/cloud/checkUpdateStatus", null, 30)
-            def parsed = st?.take(200)
-            try { if (st) parsed = new groovy.json.JsonSlurper().parseText(st) } catch (Exception ignore) { }
-            return [
-                success: true,
-                statusOnly: true,
-                status: parsed,
-                note: "Install progress (status is IDLE when none is running). The endpoint goes dark during the reboot; confirm the new firmwareVersion via hub_get_info afterwards."
-            ]
-        } catch (Exception e) {
-            mcpLogError("hub-admin", "Firmware update status poll failed", e)
-            return [success: false, error: "Update status poll failed: ${e.message}", note: "Check Hub Security credentials."]
+    args = args ?: [:]
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        if (args.containsKey("version") && !(args.version instanceof String && args.version.trim())) {
+            throw new IllegalArgumentException("version must be a firmware version string, e.g. '2.5.3.150' (hub_get_info platformUpdate.availableVersion), got: ${args.version}")
         }
-    }
+        requireDestructiveConfirm(args.confirm)
+        String nothingSent = "Nothing was sent to the hub."
 
-    requireDestructiveConfirm(args.confirm)
-    mcpLog("warn", "hub-admin", "Hub firmware update initiated by MCP (install + self-reboot)")
-    try {
-        def check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 60))
-        def resp = hubInternalGet("/hub/cloud/updatePlatform", null, 60)
-        return [
+        Map storage
+        try { storage = _firmwareRead("/hub/cloud/firmwareStorage") } catch (Exception e) {
+            mcpLogError("hub-admin", "Firmware storage read failed", e)
+            return [success: false, error: "Could not read whether the hub can update (/hub/cloud/firmwareStorage): ${e.message}",
+                    note: "${nothingSent} Retry in a minute, or update from the hub UI (Settings > Check for Updates)."]
+        }
+        if (storage?.busy == true) {
+            return [success: false, error: "The hub says a firmware update is already in progress.",
+                    note: "${nothingSent} Follow it with hub_get_info(includeUpdateStatus=true); the hub restarts on its own when it finishes."]
+        }
+        if (storage?.canUpdate != true) {
+            return [success: false, error: storage?.canUpdate == false ? "The hub says it cannot install an update now${storage.lowSpace == true ? ': its disk space is low' : ''}." :
+                        "The hub's reply did not say whether it can update.",
+                    note: "${nothingSent} Check the firmware storage in the hub UI (Settings > Check for Updates), then retry."]
+        }
+
+        def check = null
+        try { check = _parseFirmwareCheck(hubInternalGet("/hub/cloud/checkForUpdate", null, 60)) } catch (Exception e) {
+            mcpLogError("hub-admin", "Firmware update check failed", e)
+            return [success: false, error: "The hub's update check (/hub/cloud/checkForUpdate) failed: ${e.message}",
+                    note: "${nothingSent} The check reaches Hubitat's cloud; confirm the hub has internet access and retry."]
+        }
+        if (check.parseError) return [success: false, error: check.parseError, note: "${nothingSent} Retry, or update from the hub UI (Settings > Check for Updates)."]
+        def version = check.version?.toString()
+        if (check.status != "UPDATE_AVAILABLE" || !version) {
+            boolean none = check.status == "NO_UPDATE_AVAILABLE"
+            return [success: false, check: check,
+                    error: none ? "No firmware update is pending (the hub's check answered NO_UPDATE_AVAILABLE)." :
+                        "The hub's update check gave no usable answer (status ${check.status ?: 'missing'}), so whether an update is pending is unknown.",
+                    note: nothingSent + (none ? " The hub gives this answer without internet access too." : " Retry in a minute, or check from the hub UI (Settings > Check for Updates).")]
+        }
+        if (check.upgrade == false || check.upgrade == "false") {
+            return [success: false, error: "The version the hub is offered (${version}) is not newer than the running firmware; a downgrade is not installed by this tool.", check: check,
+                    note: "${nothingSent} Install a downgrade from the hub UI (Settings > Check for Updates) if it is really wanted."]
+        }
+        if (!(check.upgrade == true || check.upgrade == "true")) {
+            return [success: false, error: "The hub's update check did not say whether ${version} is newer than the running firmware.", check: check,
+                    note: "${nothingSent} Install it from the hub UI (Settings > Check for Updates)."]
+        }
+        if (args.version && args.version.trim() != version) {
+            return [success: false, error: "The pending update is ${version}, not the requested ${args.version.trim()}.", check: check,
+                    note: "${nothingSent} Confirm the version with the user, then call again with version '${version}' or without version."]
+        }
+
+        mcpLog("warn", "hub-admin", "Hub firmware update to ${version} initiated by MCP (install + self-reboot)")
+        def reply = null
+        try {
+            def raw = hubInternalGet("/hub/cloud/updatePlatform", [allHubs: "false", purgeLogs: "false", version: version], 60)
+            try { reply = raw ? new groovy.json.JsonSlurper().parseText(raw) : null } catch (Exception ignored) { }
+        } catch (Exception e) {
+            mcpLogError("hub-admin", "Hub firmware update failed", e)
+            return [success: false, error: "The update request (/hub/cloud/updatePlatform) failed: ${_hubErrorMessage(e)}",
+                    note: "If it reached the hub the install may have started: check hub_get_info(includeUpdateStatus=true) before calling again."]
+        }
+        if (!(reply instanceof Map)) {
+            mcpLog("error", "hub-admin", "/hub/cloud/updatePlatform did not answer with a JSON object")
+            return [success: false, error: "The hub's reply to the update request could not be read; the install of ${version} may have started.",
+                    note: "Check hub_get_info(includeUpdateStatus=true) before calling again."]
+        }
+        if (!(reply.success == true || reply.success == "true")) {
+            def hubSays = reply.message ?: reply.error
+            return [success: false, error: "The hub did not accept the update to ${version}${hubSays ? ': ' + hubSays : '.'}",
+                    note: "Check hub_get_info(includeUpdateStatus=true); if no install is running, update from the hub UI (Settings > Check for Updates)."]
+        }
+        def out = [
             success: true,
-            message: "Firmware update initiated. The hub downloads and installs the pending update, then reboots itself (5-10 minutes total).",
-            available: check,
+            message: "Firmware ${version} is downloading and installing; the hub then reboots itself (5-10 minutes in all).",
+            version: version,
             lastBackup: formatTimestamp(state.lastBackupTimestamp),
-            warning: "All automations and device communications stop during the install and reboot. Poll progress with hub_update_firmware(statusOnly=true); confirm the new version via hub_get_info afterwards.",
-            response: resp?.take(500)
+            warning: "All automations and device communications stop during the install and reboot.",
+            note: "Follow progress with hub_get_info(includeUpdateStatus=true); once the hub is back, its firmwareVersion is ${version}."
         ]
-    } catch (Exception e) {
-        mcpLogError("hub-admin", "Hub firmware update failed", e)
-        return [
-            success: false,
-            error: "Firmware update failed: ${e.message}",
-            note: "The update command could not be sent. Check Hub Security credentials, or apply it from the hub UI (Settings -> Check for Updates)."
-        ]
-    }
+        if (check.releaseNotesUrl) out.releaseNotesUrl = check.releaseNotesUrl
+        if (check.containsKey("beta")) out.beta = check.beta
+        return out
+    }.call(null)
 }
 
 // Parse /hub/cloud/checkForUpdate: the cloud check's own fields {version, upgrade, status,
@@ -1532,6 +2285,173 @@ private Map _parseFirmwareCheck(rawText) {
     }
 }
 
+// The location.hsmStatus values that show each hub_set_hsm armCommand has landed. armed*, arming* (an exit delay)
+// and disarmed cover intrusion only. disarmAll sets allDisarmed, which stays after armAll or armRules. A command not
+// listed here shows its effect only in the HSM app's own state.
+private Map _hsmArmTargets() {
+    return [armAway: ["armedAway", "armingAway"], armHome: ["armedHome", "armingHome"], armNight: ["armedNight", "armingNight"],
+            disarm: ["disarmed"], disarmAll: ["allDisarmed"]]
+}
+
+// The hub_get_tool_guide(section='hub_admin_write_modes') body. Its own section, not part of
+// hub_admin_write: one string constant is capped at 65,535 bytes.
+private String _modeHsmGuideSection() {
+    return '''## Mode, Mode Manager & HSM Tools
+
+Activating a mode, or arming or disarming HSM, runs the hub's automations, so check with the user first unless they asked for it directly. Deleting a mode is a destructive write: it needs `confirm=true` and a backup under 24 hours old (hub_get_tool_guide(section='hub_admin_write_destructive')).
+
+### hub_list_modes
+
+- Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.
+- Returns `currentMode` (name) and `currentModeId`, `modes` (`id`, `name`, `icon`, and `conditions` when the hub sends them) and, when the hub reports it, a `modeManager` block: `selected` (`builtIn`, `legacy`, `app`, or `none`, the Modes page's "Other apps": no Mode Manager runs and rules or other apps set the mode), `appId`, `legacyAppId` and `easyModeManagerAppId` (`0` means not installed) and `easyConditions` (the Integrated Mode Manager's per-mode conditions). `easyConditionsUnavailable` in its place means the conditions could not be read this time, and says why.
+- When the hub's mode list cannot be read the call returns `success: false`; retry after a few seconds.
+
+### hub_manage_mode
+
+Create, rename, delete, or activate a hub location mode — the full mode-management surface in one tool. Modes (Day/Night/Away/…) are hub-wide states that apps and rules trigger on. Read the current modes + ids with `hub_list_modes` first. Send mode changes one at a time.
+
+**Actions:** `create` | `rename` | `delete` | `activate` a location mode.
+
+- **activate** takes a mode id or name and switches the hub to it the way the Modes page does, which runs every app and rule that triggers on that mode, so confirm with the user first unless they asked for it directly. It then reads the active mode back: the result carries `previousMode`, `newMode` and `modeId`. When the hub shows a different mode afterwards (a Mode Manager or rule may have changed it straight back) the call returns `success: false` with `activeMode`, and `outcomeUnknown: true` unless the hub refused: the mode's rules may have run. Activating the mode that is already active sends nothing and says so in `note`, unless another mode has the same name (see **mode** below).
+- **delete** is irreversible and breaks any app/rule referencing that mode, so it requires `confirm=true` + a recent backup. The `confirm` flag (must be `true` for `action=delete`) confirms a backup <24h AND that breaking those mode references is intended. The hub also deletes the mode it is currently in. It then reports its first mode as the current one, without a mode change event, so rules that trigger on modes do not run: activate the mode you want first.
+- **create / rename / activate** do NOT require confirm.
+- **mode** takes an id or a name. When a mode is named like another mode's id, the id wins. A name in the exact case wins over one in another case; a name that still fits several modes is refused, with their ids. The hub activates by name, so activating a mode, by id or by name, is refused while another mode has the same name: rename one first.
+- **icon** (OPTIONAL, for create/rename) — a Font Awesome name, e.g. `fa-moon`, `fa-sun`. A rename without it keeps the mode's icon; `""` removes it.
+- A create, rename or delete the hub does not refuse drops every caller's kept `hub_set_rule` or `hub_set_native_app` form page of every app (a mode selector on any page lists the modes): reopen a form in progress once the call returns.
+
+### hub_set_mode_manager
+
+Configure the hub's Mode Manager — select which manager runs and/or set its per-mode conditions. Mode Manager is the automation that changes the location mode automatically, so a change here changes when the hub's mode-triggered automations run.
+
+**`manager`** — which Mode Manager to activate:
+- `builtIn` — the Integrated Mode Manager
+- `legacy` — the legacy Mode Manager app, only when it is installed
+- `app` — the Mode Manager app, only when it is installed
+- `none` — "Other apps" on the Modes page: no Mode Manager runs, and rules or other apps set the mode
+
+A manager that is not installed is refused, because the hub would accept it and then run no Mode Manager. Switching enables the chosen Mode Manager app and disables the others, so it is refused when either app is on the Protected apps list.
+
+**`conditions`** (OPTIONAL) — a JSON object of automation conditions, keyed by mode id, plus `alt-<modeId>` (the other days' conditions) and `exitAway`. Replaces the Integrated Mode Manager's per-mode condition set (`POST /modes/easyModeManager/json`). Same shape as `hub_list_modes.modeManager.easyConditions`. Read the current shape from `hub_list_modes.modeManager.easyConditions` first, then modify-then-write the whole block: a key left out is erased. Each value is a list of objects (`[]` or null for none). Anything else, or a key that is neither for a mode on the hub nor already stored, is refused before any change. Write device ids as numbers (`110`, not `"110"`), both in `deviceIds` and in the list for the device type (such as `switches`), times as `HHmm` text (`"1430"`, not `"14:30"`), and events in the Modes page's own words (`"Turns on"`). The hub stores a condition it cannot use without an error, so while `builtIn` is selected the tool then checks that each condition got a trigger. Conditions without one never change the mode: the call returns `success: false` with `partial: true`, and `error` names each by its key and its place in the list, counted from 0 (`2[0]`). The usual causes are a form above, a device that is no longer on the hub, which `error` names (the hub keeps its id in the stored conditions, and one missing device stops the whole condition: drop its id from both lists), and a sunrise or sunset condition on a hub without a location. `outcomeUnknown: true` means the check could not be made or finished. `daysOfWeek` (numbers, 0 for Sunday to 6) only limits the mode's other conditions: it has no trigger, is not checked and never activates the mode alone. While another manager is selected the conditions are only stored. The hub starts and stops conditions only when they are sent while `builtIn` runs, so selecting `builtIn` without `conditions` sends the stored ones again and checks them the same way; when they cannot be read, nothing is changed. The hub keeps a deleted mode's conditions: drop its keys to clear them. A malformed value stored by another client makes `hub_list_modes` fail; its result then carries the stored block as `easyConditions`. Correct it with the user and send it as `conditions` without `manager`, which works while the mode list is unreadable.
+
+When both are passed and the manager selection fails, the conditions are not applied; when only the conditions fail, the result has `partial: true` and the manager stays changed. Read state back with `hub_list_modes`.
+
+### hub_get_hsm_status
+
+Use this to check the security-system state or to confirm a change made via hub_set_hsm. Returns `status` (e.g. `disarmed`, `armedAway`, `armedHome`, `armedNight`, `armingAway`/`armingHome`/`armingNight` during an exit delay, `allDisarmed`), `monitoring`, `activeAlert`, `rules` and `lastAlert`. `monitoring` lists the sensor events HSM acts on now, such as `water.wet` or `contact.open`, for intrusion, smoke and water. HSM rules watch their own sensors, which are not in it: see `rules`. `note` says so when smoke or water sensors are chosen but not monitored. `disabled: true` means the HSM app is disabled: its intrusion, smoke and water monitoring is off and it ignores every command, whatever `status` says, but armed rules still alert. `rules` lists the HSM rules, each with its app `id`, `name`, `armed` and, when the app is disabled, `disabled: true`; HSM does not arm or disarm a disabled rule. `activeAlert` is the alert going on now, or null: `type` in HSM's own word, the `device` and its `value`, and for HSM rules a list in `rules` with each rule's `id`, `name`, the `device` and `value` that set it off and, for a disabled rule, `disabled: true`. `pending: true` means the alert delay is running and the alert has not sounded yet; `disarm` or `cancelAlerts` stops it. `exitDelayEnds` is when a running exit delay ends and HSM is armed. An `arming...` status with neither it nor `stateError` is stuck and never arms, for example after `cancelAlerts` stopped the delay; `note` says so. `stateError` means HSM's own state could not be read, so `monitoring` is missing and an alert may be active; `rules` is still returned unless it could not be read either. `lastAlert` is the newest HSM alert in the hub's event history, with `value`, `description` and `date`, or null when there is none. `lastAlertError` in its place means the event history could not be read, so there may have been an alert. Its `value` is the hub's own word. Cancelling a rule alert logs an `hsmRule` event instead, so a `rule` alert may already be over, and the `description` can name a sensor from an earlier alert: go by `activeAlert`. `description` is the hub's own text and can hold HTML. A null `status` means HSM is not installed or not set up; `note` says how. After `armAll` or `armRules` the status can stay `allDisarmed` although rules are armed again.
+
+### hub_set_hsm
+
+Arming or disarming Hubitat Safety Monitor runs the hub's security automations (sirens, notifications, rules), so confirm the command with the user first unless they asked for it directly. The valid commands are the `armCommand` enum. `armAway`, `armHome` and `armNight` act on intrusion monitoring only. `disarm` disarms intrusion and ends an active alert. Sent while the status is `allDisarmed` it turns smoke and water monitoring back on. When an arm command has changed the status since `disarmAll`, it does not: send `disarmAll` again and then `disarm`. When no HSM rule is armed it also arms all of them; when at least one is, or was until it was deleted, it leaves the rules as they are. Send `disarmRules` afterwards to leave them disarmed. `disarmAll` disarms intrusion, smoke, water and HSM rules. HSM lists its rules only when its own page opens: while it has listed none, for example right after `hub_set_native_app` made them, `disarm`, `armAll` and `disarmAll` leave the rules as they are, and `armRules` and `disarmRules` still act on them. `armRules` arms every HSM rule. `armAll` arms them only when none is armed, or was until it was deleted, does not arm intrusion, and after `disarmAll` leaves smoke and water off.
+
+- A command is refused when HSM is on the Protected apps list, and so is a command that also acts on HSM rules when an HSM rule is. That includes `disarm` and `cancelAlerts`: with an HSM rule protected, HSM can be armed here, but not disarmed, and an alert cannot be cancelled. Before arming in that case, make sure someone can disarm it in the HSM app in the hub UI.
+- When HSM is not set up or its app is disabled, every command returns `success: false` and sends nothing. So does `armAway`, `armHome` or `armNight` for a mode with no sensors chosen in the HSM app, or when HSM is stuck in that mode's `arming...` status without an exit delay; `disarm` gets it out. When the chosen sensors cannot be read, the arm command is sent and its status checked as usual.
+- After sending, the tool reads the HSM status and HSM's own state, usually for a few seconds and longer with many HSM rules, and returns `previousStatus` and `status`. `success: false` without `outcomeUnknown` means HSM is not in the state the command is for, and `error` says why. It can still have changed something: a `cancelAlerts` that stops an exit delay is one case. Read `error` and `status` before sending anything else. `outcomeUnknown: true`, with either `success` value, means it is not confirmed: check `hub_get_hsm_status` and the HSM app before retrying. It comes with `success: false` when the status or HSM's state does not show the command's effect, and with `success: true` when the status is right but HSM's own state could not be read, or did not show in time that `disarm` was done arming the rules or that `cancelAlerts` stopped the exit delay.
+- When HSM refuses to arm because a sensor is open and its Arming Alerts are set up, `error` says so and `activeAlert` holds the alert, which `cancelAlerts` ends. Without Arming Alerts, HSM arms with the sensor open.
+- An `arming...` status is an exit delay: HSM is not armed until `exitDelayEnds`. `cancelAlerts` during it stops the delay for good, and the call returns `success: false` once HSM shows that: send `disarm`, then arm again.
+- HSM can miss a rule that alerts, for example after Cancel Alerts was pressed on another rule's page. `disarm` and `cancelAlerts` then cancel that rule's alert on its own, and `note` names it. HSM does not act on a disabled rule: enable it first.
+- `rulesArmed` and `rulesDisarmed` list the rules HSM reports it armed or disarmed. For `armRules` and `disarmRules` that is every enabled rule, also one that was so already. HSM does not change a disabled rule; `note` names it. When `armAll` or `disarmAll` leaves rules as they were, the call returns `success: false`, names them and points to `armRules` or `disarmRules`.
+- `partial: true` means `disarm` or `armAll` worked but smoke or water sensors that are chosen are still not monitored; `note` says what to send.
+- An arm command when HSM is already in that state sends nothing and says so in `note`. Every other command is always sent: `disarmed` can hide an active alert, and `allDisarmed` rules that were armed again.
+'''
+}
+
+// The hub_get_tool_guide(section='hub_admin_settings') body, kept out of hub_admin_write: the JVM
+// caps one string constant at 65,535 bytes.
+private String _systemSettingsGuideSection() {
+    return '''## Hub Info & System Settings
+
+### hub_get_info
+
+Read-only diagnostics tool. Beyond the default payload (model, firmware, uptime, memory, temperature, DB size, MCP stats, security/toggle settings), it always returns four extra fields and supports five optional `include*` flags (below). Use it for health checks, version lookups, or when triaging hub performance.
+
+**Hardware identity (part of the default payload):**
+- `model` — the hub HARDWARE model string (e.g. "C-7", "C-8 Pro"), read from /hub/details/json (hardwareVersion). Null if that read fails or hardwareVersion is missing or blank — never a placeholder.
+- `platformHardwareId` — the raw internal platform id (e.g. "000D"). It is the same on different hub models, so it is NOT the model.
+
+**After a reboot, and the self-deploy record:**
+- Right after a reboot the hub can take a few minutes to answer its internal reads: `model` may be null, readings such as `freeMemoryKB` missing or "unavailable", and the first call may fail. When `uptimeSeconds` is under about 300, wait and read again.
+- `lastSelfDeploy` (once one has run) — the last attempt to update this server's own code through its own tools (hub_update_package, hub_update_app on this app, hub_restore_backup), with `at` and `ageMs`. Check `success`/`error`; `status: "saving"` means the compile is still running or its outcome is not known yet, and `assumed: true` that the hub's answer was lost, so `success` is inferred until `confirmedVersion` appears or the source is read back. `outcomeUnknown: true` means the server stopped waiting without learning whether the save landed: read the source back before trying again. The previous record stays until the new attempt is recorded, so note `at` before an update and wait for a later one (hub_update_package: match its `requestId`). An update through Hubitat Package Manager or the hub UI is not recorded, so the record can be older than the running code; `mcpServerVersion` is the running version.
+
+**Always returned (regardless of the flags below):**
+- `platformUpdate` — the pending hub FIRMWARE/platform update (hub_update_firmware installs it); the running version is `firmwareVersion`. On firmware 2.5.2.129 and later, which dropped the pending-update flag, `available` comes from the hub's PLATFORM_UPDATE_AVAILABLE alert, or from the platform's latest-version check when that alert is absent or dismissed (true only when that version is newer than the running one); it is null when the hub data is unreadable or neither answers.
+- `safeMode` — whether the hub is running in Safe Mode (from /hub2/hubData; absent if /hub2/hubData was unreadable).
+- `activeAlerts` — the hub's own firing alerts, each with the hub's `key` and `message` (low memory, load, database size and others); [] when none fires, "unavailable" if the hub data was unreadable. `includeHealthAlerts=true` adds the details.
+- `mcpClient` — the client that sent THIS request, derived from the request itself and never stored: under `client`, the name/version/title as this request declared them (all null when it declared none), `wrapper` (computed from that name and version) true when the name is a stdio-to-HTTP bridge rather than the host app, the protocol version and, on an `initialize` call, the version the client asked for, plus the era (modern/legacy) and the source (cloud/local). `client` is null when the request carried no message that could name one, and an `error` key is present instead when the read failed.
+
+**On a per-client access token only:** `clientAccess` -- what this token may use: `client` (the name the hub owner gave it), `readEnabled`, `writeEnabled`, `localAccessEnabled`, `cloudAccessEnabled`, and `tools` (the tools it can call right now). `recentWrites` then lists only this token's writes. A call the token may not make is refused with a message that names the client and what blocks it, so an agent can ask the hub owner for that access instead of retrying. A client token cannot read or change the MCP Rule Server app itself, and access tokens are always masked in its results.
+
+**Hub Details settings:** `ttsVoice`, `timeFormat` (`12`/`24`), `dateFormat` (`MDY`/`DMY`/`YMD`), and `mdnsName` (the hub's `<name>.local` LAN name) — the values `hub_set_system_settings` writes. Absent when /hub/details/json is unreadable. The Zigbee channel is in `hubData` and `hub_get_radio_details`.
+
+**`mcpLogEntries`** counts the MCP log history only once it is loaded (`hub_get_logs(mode='mcp')` loads it); before that it is null.
+
+**`includeUpdateStatus=true`** (default false): adds the firmware install progress under `platformUpdate.installStatus`, the hub's own `/hub/cloud/checkUpdateStatus` reply (`status` IDLE when no install runs; DOWNLOAD_IN_PROGRESS carries `percent`), or "unavailable". Use it to follow `hub_update_firmware`; it goes dark while the hub reboots. While the hub's `/hub/cloud/firmwareStorage` says no update is in progress (`busy` false), it also adds `platformUpdate.updateCheck`, the hub's own live cloud check that `hub_update_firmware` acts on (`status` UPDATE_AVAILABLE with `version`, `upgrade`, `beta` and `releaseNotesUrl`, or NO_UPDATE_AVAILABLE), or "unavailable" when it fails, takes over 5 seconds or the hub does not say whether it is busy; call again then, and if it repeats, check the hub's internet connection. A hub without internet can also answer NO_UPDATE_AVAILABLE. Once it answers, `available` and `availableVersion` follow it: true only for a version newer than the running one.
+
+**`includeHealthAlerts=true`** (default false): returns the hub's full health-alerts block under `healthAlerts`: `active` lists the firing alerts (the alert item keys on firmware 2.5.2.129 and later, the alert flags before that), `items` (2.5.2.129+) gives each alert's `key`, `message`, `version` and `dismissible` flag, and `details` carries the hub's full alert data and messages, including `spammyDeviceDetails` (the devices behind a too-many-events alert) when the hub's alert feed is available. Covers radio offline, backup failures, low memory, DB bloat, weak mesh, and power-loss recovery. Dismiss a dismissible alert with hub_set_system_settings(dismissAlert={key, version}). `platformUpdate` and `safeMode` are returned regardless of this flag.
+
+**`includeSubscriptions=true`** (default false): returns the hub's Hubitat subscriptions under `subscriptions`: one entry per service the hub lists, under the hub's own name (such as `hubProtect`, `remoteAdmin`, `cloudExtend`), each `{active, pendingCancellation, endsAt, trialAvailable}`, plus `fullLocalBackupSupported`, `hasAvailableTrial`, `loaded` and `updatedAt`.
+
+**`includeAppUpdate=true`** (default false): also checks GitHub for a newer MCP (Rule) Server APP version, returned under `appUpdate`. The check is ASYNCHRONOUS — the first call may return `latestVersion: 'unknown (check in progress)'`; call again in a few seconds. This is DISTINCT from `platformUpdate` (the hub's own firmware). To INSTALL a pending hub firmware update, use hub_update_firmware.
+
+**`includeNetwork=true`** (default false): attaches the hub's network config under `network` — the READ counterpart of `hub_set_system_settings(network:...)`, reading `/hub2/networkConfiguration`. Opt-in because it adds a round-trip. Fields:
+- `ipMode` — `dhcp` or `static`, or `unknown` when the hub did not report `usingStaticIP` (missing/null/non-Boolean).
+- `currentWifiAddress` — the hub's current Wi-Fi IP. (The current LAN address is NOT in this block — it is the top-level `localIP` field — so `network` does not duplicate it.)
+- `activeDnsServers` — the DNS servers in effect now (list).
+- `staticIp`, `staticGateway`, `staticSubnetMask`, `staticNameServers` — the SAVED static-IP config; reported whether or not static is the active mode.
+- `dhcpNameServers`, `useDNSFallover` — the saved DHCP DNS overrides.
+- `ethernetAutoneg` — the Ethernet mode by the hub's own name (`AUTONEG`, `FIXED_100` or `FIXED_10`), plus the `hasEthernet` / `hasWiFi` / `wifiDriversInstalled` capability flags.
+- `wifiSsid` — the joined Wi-Fi SSID.
+- `restartBonjourOnSchedule`, `hubVersion`.
+- `accessLimit` — `{mode, entries, enabled}`: which LAN addresses may open the hub UI (`/hub/advanced/getLimitedAccessAddressesJson`).
+- `uiSslEnabled` — whether the hub UI is served over HTTPS (`/hub/advanced/certificateJson`; only this flag, never the certificate or key).
+- Each of the last two is `"unavailable"` when its read fails.
+
+**SECURITY:** the Wi-Fi password is NEVER returned — only the SSID (`wifiSsid`). The `network` block is an explicit field allowlist, so a `psk`-like key is dropped even if a future firmware returns one. When the endpoint is unreadable, or its body is empty or not JSON, `network` is a structured `{success:false, error, note}` block, not a throw.
+
+**Location and identity data:** the result holds the hub name, mdnsName (when readable), local IP, time zone, coordinates, zip code and hub data. With the Read master off the whole call is refused.
+
+### hub_set_system_settings
+
+Set hub-GLOBAL settings: hub name, time zone, location (latitude/longitude), zip code, temperature scale, TTS voice, time and date format, LAN (mDNS) name, admin-UI dark mode, the scheduled Bonjour restart, network config, which LAN addresses may open the hub UI, and whether the UI is served over HTTPS. All fields optional — pass only what changes.
+
+**Write model:**
+- `hubName`, `latitude`, `longitude`, `timeZone`, `zipCode`, `temperatureScale`, `ttsVoice`, `timeFormat`, `dateFormat` and `mdnsName` are written together via ONE endpoint that read-merges the current values, so omitted fields keep their current value. `timeZone` and `ttsVoice` are checked against the hub's own lists first; a bad value is refused with valid ones before anything is applied.
+- `darkMode` and the network legs are each applied via SEPARATE setters. `darkMode` goes through `/hub/applyDarkMode` and has no read-back; read the network values with `hub_get_info(includeNetwork=true)`.
+- `restartBonjour` (boolean) sets the Settings > Network page's scheduled Bonjour (mDNS) restart; read it back as `hub_get_info(includeNetwork=true)` `network.restartBonjourOnSchedule`. No confirm needed.
+- `dismissAlert={key, version?}` dismisses one hub alert (firmware 2.5.2.129+, via `/hub/dismissAlert`). Take `key` and `version` (only when the item has one) from `hub_get_info(includeHealthAlerts=true)` `healthAlerts.items`; only items with `dismissible: true` can be dismissed. No confirm needed.
+- `accessLimit={mode, entries}` sets which LAN addresses may open the hub UI (Settings > Network). `mode` is `unrestricted`, `addresses` or `subnets`; `entries` lists IP addresses, or subnets such as `192.168.1.0/24`, for the last two; IPv4 only, subnets /24 to /32. The hub refuses an unknown mode, a missing list or a malformed entry with its own message, but it accepts a list that leaves out the owner's browser and LAN clients: confirm the user's own address is covered first. The server's own calls to the hub keep working under any list, because they come from the hub itself; an MCP client reaching the hub over the LAN must itself be covered by the list. Read the current limit with `hub_get_info(includeNetwork=true)` `network.accessLimit`.
+- `uiSsl` (boolean) serves the hub UI over HTTPS (true) or HTTP. The current value is read first and left alone when it already matches (reported in `alreadySet`). After a change, browsers and LAN clients must use the new scheme. A call made over the LAN may end in a redirect error instead of a result, because the hub changes scheme under it: read the value back at the new address before trying again. The hub's own certificate is self-signed, so a client that verifies certificates cannot use HTTPS on the LAN and is locked out. The cloud URL keeps working either way. Read it with `hub_get_info(includeNetwork=true)` `network.uiSslEnabled`; the certificate and private key are never returned.
+- Order: location fields → `darkMode` → `restartBonjour` → `dismissAlert` → `network` → `accessLimit` → `uiSsl`, so the lock-out risks run last. A failed leg stops the call; `applied` lists what already took effect and the note names the legs not sent.
+- Read back applied values with `hub_get_info`.
+- Command retry is set per device (`hub_update_device` `retryEnabled`); the hub UI has no hub-wide switch.
+
+**Safety gating:**
+- Changing `timeZone` does not reboot the hub; its own settings page recommends a reboot afterwards (`hub_reboot`, 1-3 min downtime). Ask the user before rebooting.
+- Any `network` change can DISCONNECT the hub. Made over the cloud, it can cut off that connection, possibly only after the next reboot (a DNS server that does not answer does this), and undoing it then takes LAN access to the hub. Ask the user whether they can reach the hub on its LAN first.
+- `accessLimit` and `uiSsl` can cut browsers and LAN clients off the hub UI, an MCP client on the LAN included; the cloud URL keeps working.
+- `timeZone`, `network`, `accessLimit` and `uiSsl` changes therefore require `confirm=true` plus a backup <24h. All other fields need only the Write master (no confirm). The `confirm` parameter (must be `true`) confirms a backup <24h exists and that the disruption is intended.
+
+**Network config (`network` object):**
+- All sub-fields optional; only the legs you provide are applied, in order — IP mode or DNS → Ethernet mode → WiFi — and the sequence is NOT atomic, so a mid-sequence failure leaves the earlier legs applied (see the `applied` array in the response).
+- `ipMode='static'` requires `address` + `netmask` + `gateway` + `nameserver`.
+- `ipMode='dhcp'` takes `nameserver` and `useDNSFallover` (the hub's well-known DNS services as a fallback); whichever is left out keeps its current value.
+- An IP-mode change takes effect at the next reboot (`hub_reboot`); until then the hub answers on its current address, although `hub_get_info` already shows the new mode. Ask the user before rebooting.
+- `nameserver` and/or `useDNSFallover` without `ipMode` change DNS only and leave the IP mode alone (applied as `network.dns`). The hub uses the fallback only with DHCP. `nameserver` sets the list of the mode the hub is in; what is left out keeps its current value.
+- `nameserver` is one string, addresses separated by commas; `''` clears the DHCP list.
+- `ethernetAutoneg` sets the Ethernet mode by the hub's own name: `AUTONEG`, `FIXED_100` or `FIXED_10`. The hub refuses any other value and lists the valid ones.
+- When the hub refuses a change, the result is a failure with the hub's own text. `address`, `netmask` and `gateway` are refused without `ipMode='static'`, and `useDNSFallover` with it.
+- `wifiSsid` (+ `wifiPassword`) joins a WiFi network.
+
+**Parameter examples / formats:**
+- `timeZone` — IANA time zone ID, e.g. `America/New_York`. The hub's settings page recommends a reboot afterwards. Requires `confirm=true` + a recent backup.
+- `latitude` — decimal degrees, e.g. `40.7128`.
+- `longitude` — decimal degrees, e.g. `-74.006`.
+- `zipCode` — postal/zip code, e.g. `10001`.
+- `temperatureScale` — `F` or `C`.
+- `ttsVoice` — a voice id the hub offers (current one: `hub_get_info` `ttsVoice`).
+- `timeFormat` — `12` or `24`; `dateFormat` — `MDY`, `DMY` or `YMD`.
+- `hubName`, `mdnsName` — non-blank strings. The hub lowercases `mdnsName`, drops characters it does not accept (spaces, dots, underscores) and shortens a long one; the result's `note` names what it stored when that differs.'''
+}
+
 def _getAllToolDefinitions_partSystem() {
     // The list builds in a closure so its strings live in the closure's own class: the app class is
     // near the JVM 65,535 constant-pool limit.
@@ -1539,7 +2459,7 @@ def _getAllToolDefinitions_partSystem() {
         // System Tools
         [
             name: "hub_get_info",
-            description: "Get comprehensive hub diagnostics in one call: model, firmware, uptime, memory, temperature, DB size, MCP stats, the calling MCP client, and security/toggle settings. See hub_get_tool_guide(section='hub_admin_write_system')[[FLAT_TRIM]] for the optional deep-dive flags and PII gating[[/FLAT_TRIM]].",
+            description: "Get hub diagnostics in one call: model, firmware, uptime, memory, temperature, DB size, MCP stats, the calling MCP client, and security/toggle settings. See hub_get_tool_guide(section='hub_admin_settings')[[FLAT_TRIM]] for the optional deep-dive flags[[/FLAT_TRIM]].",
             inputSchema: [
                 type: "object",
                 properties: [
@@ -1547,26 +2467,27 @@ def _getAllToolDefinitions_partSystem() {
                     includeHealthAlerts: [type: "boolean", description: "Include the full health-alerts block.", default: false],
                     includeAppUpdate: [type: "boolean", description: "Also check GitHub for a newer MCP Rule Server APP version, returned under appUpdate.[[FLAT_TRIM]] The check is async, so appUpdate reflects the prior completed check and carries checkInProgress; call again in a few seconds for the freshest result.[[/FLAT_TRIM]]", default: false],
                     includeSubscriptions: [type: "boolean", description: "[[FLAT_TRIM]]Include Hubitat subscription status under `subscriptions`.[[/FLAT_TRIM]]", default: false],
-                    includeNetwork: [type: "boolean", description: "Include the hub's network config under `network`.[[FLAT_TRIM]] IP mode, the saved static IP/gateway/subnet (reported whether or not static is the active mode; null on DHCP-only hubs), DNS, Ethernet autoneg and Wi-Fi SSID (never the Wi-Fi password); the read counterpart of hub_set_system_settings(network:...).[[/FLAT_TRIM]]", default: false]
+                    includeUpdateStatus: [type: "boolean", description: "Add firmware install progress and the hub's update check[[FLAT_TRIM]] (platformUpdate.installStatus, updateCheck)[[/FLAT_TRIM]].", default: false],
+                    includeNetwork: [type: "boolean", description: "Include the hub's network config under `network`.[[FLAT_TRIM]] UI access limits (accessLimit), UI HTTPS (uiSslEnabled), IP mode, the saved static IP/gateway/subnet (reported whether or not static is the active mode; null on DHCP-only hubs), DNS, Ethernet mode and Wi-Fi SSID (never the Wi-Fi password); the read counterpart of hub_set_system_settings(network:...).[[/FLAT_TRIM]]", default: false]
                 ]
             ]
         ],
         [
             name: "hub_list_modes",
-            description: "List the hub's location modes (with the active one) + Mode Manager state.[[FLAT_TRIM]] Use it to get valid mode names + ids (hub-specific, e.g. Day/Night/Away) before activating/renaming/deleting a mode.[[/FLAT_TRIM]]",
+            description: "List the location modes, the active mode and Mode Manager state.[[FLAT_TRIM]] Each mode has an id, name and icon. Mode names and ids are hub-specific (e.g. Day/Night/Away): read them here before activating, renaming or deleting a mode.[[/FLAT_TRIM]]",
             inputSchema: [type: "object", properties: [:]]
         ],
         [
             name: "hub_manage_mode",
-            description: """⚠️ Create, rename, delete, or activate a hub location mode. A create, rename or delete drops every kept hub_set_rule / hub_set_native_app form page.[[FLAT_TRIM]] It does so even when its reply is lost, but not when the hub refuses it. Reopen a form in progress afterwards.[[/FLAT_TRIM]]""",
+            description: """⚠️ Create, rename, delete, or activate a hub location mode. Activating a mode runs every app and rule that triggers on it, so confirm with the user first unless they asked for it directly[[FLAT_TRIM]]; the result reports the mode the hub shows afterwards. Delete needs confirm[[/FLAT_TRIM]]. A create, rename or delete drops every kept hub_set_rule / hub_set_native_app form page[[FLAT_TRIM]] (even one whose reply is lost, but not one the hub refuses), so reopen a form in progress afterwards. See hub_get_tool_guide(section='hub_admin_write_modes')[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
                     action: [type: "string", enum: ["create", "rename", "delete", "activate"], description: "Which mode operation to perform."],
-                    name: [type: "string", description: "New mode name (create), or the new name (rename)."],
+                    name: [type: "string", description: "The mode's new name[[FLAT_TRIM]] (create, rename)[[/FLAT_TRIM]]."],
                     mode: [type: "string", description: "Target: id or name[[FLAT_TRIM]] (from hub_list_modes), for rename/delete/activate[[/FLAT_TRIM]]."],
-                    icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon."],
-                    confirm: [type: "boolean", description: "REQUIRED for action=delete: true + a backup <24h (hub_create_backup).[[FLAT_TRIM]] Confirms that breaking mode references is intended.[[/FLAT_TRIM]]"],
+                    icon: [type: "string", description: "OPTIONAL icon for create/rename, e.g. fa-moon. A rename without it keeps the icon; \"\" clears it."],
+                    confirm: [type: "boolean", description: "true + a backup <24h, for delete[[FLAT_TRIM]] (hub_create_backup): it breaks every app and rule that uses the mode[[/FLAT_TRIM]]."],
                     args: [type: "object"]
                 ],
                 required: ["action"]
@@ -1574,28 +2495,28 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_mode_manager",
-            description: """Configure the hub's Mode Manager — select which manager runs and/or set its per-mode conditions.""",
+            description: """⚠️ Select the Mode Manager[[FLAT_TRIM]] (the automation that changes the location mode)[[/FLAT_TRIM]] and/or replace the Integrated Mode Manager's per-mode conditions.[[FLAT_TRIM]] Read the current state with hub_list_modes first. See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    manager: [type: "string", enum: ["builtIn", "legacy", "app"], description: "Which Mode Manager to activate."],
-                    conditions: [type: "object", description: "OPTIONAL per-mode conditions keyed by mode id; REPLACES the whole set, so read-modify-write from hub_list_modes.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]"],
+                    manager: [type: "string", enum: ["builtIn", "legacy", "app", "none"], description: "legacy and app only when installed; none: other apps set the mode."],
+                    conditions: [type: "object", description: "REPLACES every condition[[FLAT_TRIM]] (keys: mode id, alt-<modeId>, exitAway)[[/FLAT_TRIM]]: edit hub_list_modes.modeManager.easyConditions and send it whole."],
                     args: [type: "object"]
                 ]
             ]
         ],
         [
             name: "hub_get_hsm_status",
-            description: "Get the current HSM (Hubitat Safety Monitor) armed status, any active alert, and the valid HSM arm commands.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_system').[[/FLAT_TRIM]]",
+            description: "Get the current HSM (Hubitat Safety Monitor) arm status, the alert going on now and the last alert.[[FLAT_TRIM]] status is null when HSM is not set up. See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]",
             inputSchema: [type: "object", properties: [:]]
         ],
         [
             name: "hub_set_hsm",
-            description: "Set Hubitat Safety Monitor (HSM) arm state. Always verify HSM changed after.",
+            description: "⚠️ Arm or disarm Hubitat Safety Monitor (HSM), or send it another command. This runs the hub's security automations, so confirm with the user first unless they asked for it directly. It fails when HSM does not show the command's effect. disarm also arms every HSM rule when none is armed.[[FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_write_modes').[[/FLAT_TRIM]]",
             inputSchema: [
                 type: "object",
                 properties: [
-                    armCommand: [type: "string", enum: ["armAway", "armHome", "armNight", "disarm"], description: "HSM arm command."],
+                    armCommand: [type: "string", enum: ["armAway", "armHome", "armNight", "disarm", "armAll", "disarmAll", "armRules", "disarmRules", "cancelAlerts"], description: "HSM command."],
                     args: [type: "object"]
                 ],
                 required: ["armCommand"]
@@ -1603,30 +2524,43 @@ def _getAllToolDefinitions_partSystem() {
         ],
         [
             name: "hub_set_system_settings",
-            description: """Set hub-GLOBAL settings: hub name, time zone, location, zip code, temperature scale, admin-UI dark mode, network config[[FLAT_TRIM]], and dismissing a hub alert[[/FLAT_TRIM]]. All optional — pass only what changes. See hub_get_tool_guide(section='hub_admin_write_system') for the per-field write model and reboot caveats.""",
+            description: """Set hub-GLOBAL settings: hub name, time zone, location, zip code, temperature scale, TTS voice, time/date format, LAN name, dark mode, network config, UI access limits and HTTPS[[FLAT_TRIM]], Bonjour restart, and dismissing a hub alert[[/FLAT_TRIM]].[[FLAT_TRIM]] All optional — pass only what changes.[[/FLAT_TRIM]] See hub_get_tool_guide(section='hub_admin_settings')[[FLAT_TRIM]] for the per-field write model[[/FLAT_TRIM]].""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    hubName: [type: "string", description: "New hub name."],
-                    timeZone: [type: "string", description: "IANA time zone ID, e.g. America/New_York. ⚠️ Reboots the hub."],
-                    latitude: [type: "number", description: "Latitude in decimal degrees, e.g. 40.7128."],
-                    longitude: [type: "number", description: "Longitude in decimal degrees, e.g. -74.006."],
-                    zipCode: [type: "string", description: "Postal/zip code, e.g. 10001."],
-                    temperatureScale: [type: "string", enum: ["F", "C"], description: "Temperature scale."],
-                    darkMode: [type: "boolean", description: "Hub admin UI dark mode (true) or light (false)."],
-                    dismissAlert: [type: "object", description: "[[FLAT_TRIM]]Dismiss a hub alert: {key, version?} from healthAlerts.items.[[/FLAT_TRIM]]"],
+                    hubName: [type: "string", description: "[[FLAT_TRIM]]New hub name.[[/FLAT_TRIM]]"],
+                    timeZone: [type: "string", description: "IANA time zone ID, e.g. America/New_York.[[FLAT_TRIM]] The hub's settings page recommends a reboot afterwards.[[/FLAT_TRIM]]"],
+                    latitude: [type: "number", description: "[[FLAT_TRIM]]Latitude in decimal degrees, e.g. 40.7128.[[/FLAT_TRIM]]"],
+                    longitude: [type: "number", description: "[[FLAT_TRIM]]Longitude in decimal degrees, e.g. -74.006.[[/FLAT_TRIM]]"],
+                    zipCode: [type: "string", description: "[[FLAT_TRIM]]Postal/zip code, e.g. 10001.[[/FLAT_TRIM]]"],
+                    temperatureScale: [type: "string", enum: ["F", "C"], description: "[[FLAT_TRIM]]Temperature scale.[[/FLAT_TRIM]]"],
+                    ttsVoice: [type: "string", description: "Text-to-speech voice id.[[FLAT_TRIM]] A bad id is refused with the valid ones.[[/FLAT_TRIM]]"],
+                    timeFormat: [type: "string", enum: ["12", "24"]],
+                    dateFormat: [type: "string", enum: ["MDY", "DMY", "YMD"]],
+                    mdnsName: [type: "string", description: "LAN (mDNS) name.[[FLAT_TRIM]] The hub answers at <mdnsName>.local.[[/FLAT_TRIM]]"],
+                    darkMode: [type: "boolean", description: "Hub admin UI dark mode[[FLAT_TRIM]] (true) or light (false)[[/FLAT_TRIM]]."],
+                    dismissAlert: [type: "object", description: "[[FLAT_TRIM]]Dismiss a hub alert from healthAlerts.items.[[/FLAT_TRIM]]", properties: [
+                        key: [type: "string", description: "[[FLAT_TRIM]]Alert key.[[/FLAT_TRIM]]"],
+                        version: [type: "string", description: "[[FLAT_TRIM]]Alert version, when it has one.[[/FLAT_TRIM]]"]
+                    ]],
                     network: [type: "object", description: "⚠️ Hub network config — can DISCONNECT the hub; needs confirm=true + a backup <24h.", properties: [
                         ipMode: [type: "string", enum: ["dhcp", "static"], description: "[[FLAT_TRIM]]IP mode.[[/FLAT_TRIM]]"],
                         address: [type: "string", description: "[[FLAT_TRIM]]Static IP address.[[/FLAT_TRIM]]"],
                         netmask: [type: "string", description: "[[FLAT_TRIM]]Static subnet mask.[[/FLAT_TRIM]]"],
                         gateway: [type: "string", description: "[[FLAT_TRIM]]Static gateway.[[/FLAT_TRIM]]"],
-                        nameserver: [type: "string", description: "[[FLAT_TRIM]]DNS nameserver(s).[[/FLAT_TRIM]]"],
-                        useDNSFallover: [type: "boolean", description: "[[FLAT_TRIM]]DHCP DNS failover.[[/FLAT_TRIM]]"],
-                        ethernetAutoneg: [type: "boolean", description: "[[FLAT_TRIM]]Ethernet autonegotiation.[[/FLAT_TRIM]]"],
+                        nameserver: [type: "string", description: "[[FLAT_TRIM]]DNS servers, comma-separated. Without ipMode, changes DNS only.[[/FLAT_TRIM]]"],
+                        useDNSFallover: [type: "boolean", description: "[[FLAT_TRIM]]DHCP DNS fallback.[[/FLAT_TRIM]]"],
+                        ethernetAutoneg: [type: "string", description: "Ethernet mode: AUTONEG, FIXED_100 or FIXED_10."],
                         wifiSsid: [type: "string", description: "[[FLAT_TRIM]]WiFi SSID to join.[[/FLAT_TRIM]]"],
                         wifiPassword: [type: "string", description: "[[FLAT_TRIM]]WiFi password (psk).[[/FLAT_TRIM]]"]
                     ]],
-                    confirm: [type: "boolean", description: "REQUIRED (true) for timeZone or network changes; both need a backup <24h (hub_create_backup)."],
+                    restartBonjour: [type: "boolean", description: "[[FLAT_TRIM]]Restart Bonjour (mDNS) on the hub's schedule (Settings > Network).[[/FLAT_TRIM]]"],
+                    accessLimit: [type: "object", description: "LAN addresses allowed to open the hub UI; can lock LAN clients out.[[FLAT_TRIM]] entries: IP addresses or subnets (e.g. 192.168.1.0/24), left out for unrestricted.[[/FLAT_TRIM]]", properties: [
+                        mode: [type: "string", enum: ["unrestricted", "addresses", "subnets"]],
+                        entries: [type: "array", items: [type: "string"]]
+                    ]],
+                    uiSsl: [type: "boolean", description: "Hub UI over HTTPS (true) or HTTP. Can lock out LAN clients[[FLAT_TRIM]]: they must switch scheme, the certificate is self-signed, and a LAN call may end in a redirect error. The cloud URL keeps working[[/FLAT_TRIM]]."],
+                    confirm: [type: "boolean", description: "REQUIRED (true) for timeZone, network, accessLimit, uiSsl; needs a backup <24h."],
                     args: [type: "object"]
                 ]
             ]
@@ -1692,16 +2626,17 @@ PRE-FLIGHT: 1) Ensure backup <24h old 2) Tell user it won't restart automaticall
         ],
         [
             name: "hub_update_firmware",
-            description: """⚠️ DESTRUCTIVE: Install the hub's pending platform/firmware update. The hub downloads + installs it and then REBOOTS ITSELF (5-10 min of full downtime; all automations and device communications stop).[[FLAT_TRIM]] Requires Write master.[[/FLAT_TRIM]][[FLAT_TRIM]]
+            description: """⚠️ DESTRUCTIVE: Install the hub's pending firmware update. The hub downloads and installs it, then REBOOTS ITSELF (5-10 min of full downtime).[[FLAT_TRIM]] Refused, with nothing sent, when no update is pending, it would be a downgrade, an install is already running, or the hub says it cannot update (e.g. low disk space). Progress: hub_get_info(includeUpdateStatus=true).
 
-PRE-FLIGHT (apply): 1) Ensure backup <24h old 2) Confirm an update is actually pending 3) Tell user about the downtime 4) Get explicit confirmation 5) Set confirm=true[[/FLAT_TRIM]]""",
+PRE-FLIGHT: 1) Backup <24h 2) Read the pending version from hub_get_info platformUpdate 3) Tell the user about the downtime and get explicit confirmation 4) confirm=true[[/FLAT_TRIM]]""",
             inputSchema: [
                 type: "object",
                 properties: [
-                    statusOnly: [type: "boolean", description: "Poll the hub's update status only and return without applying anything. No confirm/backup needed. Default false."],
-                    confirm: [type: "boolean", description: "REQUIRED to apply (omit for statusOnly): must be true. Confirms a backup <24h exists and the user approved the install + reboot."],
+                    confirm: [type: "boolean", description: "REQUIRED: must be true. Confirms a backup <24h exists and the user approved the install and reboot."],
+                    version: [type: "string", description: "Optional: the version the user approved[[FLAT_TRIM]] (hub_get_info platformUpdate.availableVersion); refused if the pending update differs[[/FLAT_TRIM]]."],
                     args: [type: "object"]
-                ]
+                ],
+                required: ["confirm"]
             ]
         ],
     ] }
@@ -1723,12 +2658,12 @@ def _idempotentWriteToolNames_partSystem() {
     // app's getIdempotentWriteToolNames() aggregator; see the classification rules there.
     return [
         // Hub state
-        "hub_set_hsm", "hub_set_mode_manager"
+        "hub_set_mode_manager"
+        // hub_set_hsm is OMITTED (non-idempotent): a retry of cancelAlerts can cancel a newer alert.
         // hub_update_hub_mesh is OMITTED (non-idempotent): a retry of regenerateToken mints another
         // token, and refreshNow / reconnect re-fire.
-        // hub_set_system_settings is deliberately OMITTED here (non-idempotent): its timeZone leg
-        // reboots the hub, so a retry with the same args re-triggers the reboot -- not "no additional
-        // effect" -- which is the conservative, accurate idempotentHint for this tool.
+        // hub_set_system_settings is deliberately OMITTED here (non-idempotent): a retried
+        // network change is applied again and can drop the hub off the network a second time.
     ]
 }
 
@@ -1736,7 +2671,7 @@ def _openWorldToolNames_partSystem() {
     // Tools in this library that reach BEYOND the hub to the open internet (MCP
     // openWorldHint) -- contributed to the app's getOpenWorldToolNames() aggregator.
     return [
-        // hub_get_info reaches GitHub for the app-version check when includeAppUpdate=true;
+        // hub_get_info reaches GitHub (includeAppUpdate) and the hub's cloud update check (includeUpdateStatus);
         // hub_update_firmware drives the hub's cloud download/install of the platform update.
         "hub_get_info", "hub_update_firmware"
     ]
@@ -1748,12 +2683,12 @@ def _toolDisplayMeta_partSystem() {
     return [
         // Hub state + modes
         hub_get_info: [title: "Get Hub Info", summary: "Comprehensive hub info: hardware, health, firmware/platform-update status, network, and MCP stats."],
-        hub_list_modes: [title: "List Modes", summary: "List the hub's location modes, the active one, and Mode Manager state."],
-        hub_manage_mode: [title: "Manage Modes", summary: "Create, rename, delete, or activate a hub location mode."],
+        hub_list_modes: [title: "List Modes", summary: "List the hub's location modes with ids and icons, the active one, and Mode Manager state."],
+        hub_manage_mode: [title: "Manage Modes", summary: "Create, rename, delete, or activate a hub location mode, confirming the active mode after an activate."],
         hub_set_mode_manager: [title: "Set Mode Manager", summary: "Pick the Mode Manager and update its per-mode conditions."],
-        hub_get_hsm_status: [title: "Get HSM Status", summary: "Get the current Hubitat Safety Monitor arm status."],
-        hub_set_hsm: [title: "Set HSM Arm Mode", summary: "Arm or disarm Hubitat Safety Monitor."],
-        hub_set_system_settings: [title: "Set System Settings", summary: "Set hub name, time zone, location, zip, temperature scale, dark mode, network config, or dismiss a hub alert."],
+        hub_get_hsm_status: [title: "Get HSM Status", summary: "Get the current Hubitat Safety Monitor arm status and alerts."],
+        hub_set_hsm: [title: "Set HSM Arm Mode", summary: "Arm or disarm Hubitat Safety Monitor or cancel its alerts, and confirm the result."],
+        hub_set_system_settings: [title: "Set System Settings", summary: "Set hub name, time zone, location, formats, voice, dark mode, network config, UI access limits and HTTPS, or dismiss a hub alert."],
         // Hub Mesh (hub-to-hub sharing; NOT the Z-Wave/Zigbee radio mesh)
         hub_get_hub_mesh: [title: "Get Hub Mesh", summary: "Read Hub Mesh config: enabled state, peer hubs, shared and linked devices/variables, sync interval."],
         hub_update_hub_mesh: [title: "Update Hub Mesh", summary: "Change Hub Mesh settings and peer tokens, or sync, reconnect, regenerate the token or migrate linked devices."],

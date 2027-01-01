@@ -5,8 +5,8 @@ import support.ToolSpecBase
 
 /**
  * Issue #392: the documented no-section hub_get_tool_guide call -- "omit only to fetch the full
- * guide / discover the available keys" -- could never return content. The guide is ~188 KB against
- * the then 120,000-byte tools/call cap, so that call tripped the response-size guard and the
+ * guide / discover the available keys" -- could never return content. The guide is larger than
+ * the tools/call cap, so that call tripped the response-size guard and the
  * caller got NOTHING: no content, no key list, no way forward except reading the enum.
  *
  * It now pages. The cap assertions here go through handleMcpRequest, so they are measured by the
@@ -37,7 +37,7 @@ class ToolGuidePaginationSpec extends ToolSpecBase {
 
         and: 'discovering the key space -- the documented purpose -- is served on the very first page'
         (first.payload.availableSections as List).contains('hub_admin_write')
-        (first.payload.availableSubSections['hub_admin_write'] as List).contains('hub_admin_write_radios')
+        (first.payload.availableSubSections['hub_admin_write'] as List).contains('hub_admin_write_code')
 
         and: 'the caller is told there is more, and how to get it'
         first.payload.nextCursor != null

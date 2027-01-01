@@ -867,6 +867,7 @@ _Add any other context, screenshots, or transcripts when filing._
 // Credentials reach the report through pasted transcripts and logs, and it is headed for a public issue tracker, so
 // they go in BOTH privacy modes. _appConfigSecretName judges a name, as in the app tools, and the value after
 // it is hidden. Losing a little evidence after a credential is fine; leaving part of one is not.
+// logMcpTraffic masks the debug traffic log with it too.
 private String _bugReportScrubSecrets(String text) {
     // In a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
     return { wrapped ->

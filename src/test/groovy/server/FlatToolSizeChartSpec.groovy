@@ -10,8 +10,8 @@ import support.ToolSpecBase
  *
  * Reuses the exact measurement the size tripwires use (UpdateNativeAppSchemaTrimSpec /
  * HandleMcpRequestDispatchSpec): script.getToolDefinitions() with useGateways=false,
- * then JsonOutput.toJson(tool) UTF-8 byte length. Widest catalog = every feature
- * toggle on (custom rule engine + developer mode) so every flat tool appears.
+ * then JsonOutput.toJson(tool) UTF-8 byte length. Measured with developer
+ * mode on; the legacy rule engine stays hidden, its default.
  *
  * Pure diagnostic: writes build/flat-tool-size-chart.md and prints a summary.
  * The only assertion is that the catalog is non-empty.
@@ -22,12 +22,11 @@ class FlatToolSizeChartSpec extends ToolSpecBase {
     private static String pct(int part, int whole) { whole == 0 ? '0.0%' : String.format('%.1f%%', (part * 100.0d) / whole) }
 
     def "emit flat-mode per-tool size chart (issue #296 step 1)"() {
-        given: 'the widest flat catalog: gateways off, every feature toggle on'
+        given: 'gateways off, developer mode on, legacy rule engine hidden'
         settingsMap.useGateways = false
-        settingsMap.enableCustomRuleEngine = true
         settingsMap.enableDeveloperMode = true
 
-        when: 'widest flat catalog (dev mode ON -> includes hub_update_package)'
+        when: 'dev mode ON -> includes hub_update_package'
         def tools = script.getToolDefinitions()
         int catalogBytes = JsonOutput.toJson(tools).getBytes('UTF-8').length
         int wrappedBytes = JsonOutput.toJson([tools: tools]).getBytes('UTF-8').length
@@ -59,11 +58,11 @@ class FlatToolSizeChartSpec extends ToolSpecBase {
         StringBuilder sb = new StringBuilder()
         sb << "# Flat-mode tool size chart (issue #296 step 1)\n\n"
         sb << "Measurement: getToolDefinitions() with useGateways=false; JsonOutput.toJson(tool) UTF-8 bytes.\n\n"
-        sb << "- Flat catalog (widest: custom engine + developer mode ON): **${catalogBytes} B** across **${tools.size()} tools**\n"
+        sb << "- Flat catalog (developer mode ON, legacy rule engine hidden): **${catalogBytes} B** across **${tools.size()} tools**\n"
         sb << "- Wrapped as {tools:[...]} (what the hub cap measures): **${wrappedBytes} B**\n"
         sb << "- Budget-comparable catalog (developer mode OFF, the 122k tripwire config): **${catalogBytesDevOff} B** across **${toolsDevOff.size()} tools**\n"
         sb << "- Hub hard cap: 124,000 B (wrapped). Budget tripwire: 122,000 B. Floor: 100,000 B.\n"
-        sb << "- Sum of per-tool bytes (widest): ${sumTotal} B (JSON array brackets/commas are the small remainder vs catalog bytes)\n\n"
+        sb << "- Sum of per-tool bytes (developer mode ON): ${sumTotal} B (JSON array brackets/commas are the small remainder vs catalog bytes)\n\n"
 
         sb << "## Ranked: every flat tool, largest -> smallest\n\n"
         sb << String.format('| %-4s | %-34s | %10s | %8s | %9s |%n', 'rank', 'tool', 'bytes', '% cat', 'cum %')

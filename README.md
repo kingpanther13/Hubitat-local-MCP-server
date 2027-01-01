@@ -268,13 +268,13 @@ Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_stat
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_info` | Comprehensive hub info: hardware, health, MCP stats. PII (name, IP, location) is included whenever the Read master is ON (the default) |
+| `hub_get_info` | Comprehensive hub info: hardware, health, MCP stats. PII (name, IP, location) is always included; with the Read master OFF the call is refused |
 | `hub_list_modes` | List location modes (with the active one) + Mode Manager state |
 | `hub_manage_mode` | Create, rename, delete, or activate a location mode (`action` enum; delete needs `confirm`) |
-| `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app) + update its per-mode conditions |
-| `hub_get_hsm_status` | Get Home Security Monitor status |
-| `hub_set_hsm` | Change HSM arm mode |
-| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, admin-UI dark mode, and network config (static IP / DHCP / Ethernet autoneg / WiFi). A timeZone change reboots the hub and any network change can disconnect it; both need `confirm` |
+| `hub_set_mode_manager` | Pick which Mode Manager runs (builtIn/legacy/app/none) + update its per-mode conditions |
+| `hub_get_hsm_status` | Get Hubitat Safety Monitor (HSM) arm status, active alert and last alert |
+| `hub_set_hsm` | Arm or disarm HSM, or send it another command |
+| `hub_set_system_settings` | Set hub-global settings: name, time zone, latitude/longitude, zip, temperature scale, TTS voice, time and date format, mDNS name, admin-UI dark mode, scheduled Bonjour restart, network config (static IP / DHCP / DNS / Ethernet mode / WiFi), UI access limits and UI HTTPS; also dismisses a hub alert. A timeZone change needs no reboot, though the hub's settings page recommends one; a network change can disconnect the hub, and access limits or HTTPS can cut off browsers and LAN clients; all four need `confirm` |
 
 </details>
 
@@ -304,7 +304,7 @@ Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_stat
 | Tool | Description |
 |------|-------------|
 | `hub_get_tool_guide` | Full tool reference from the MCP server itself |
-| `hub_search_tools` | Natural-language search across all tools (BM25 ranking); returns matches with their gateway location |
+| `hub_search_tools` | Search all tools by keywords (BM25 ranking); returns matches with their gateway location |
 
 </details>
 
@@ -327,7 +327,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_list_backups` | List auto-created source code backups |
 | `hub_get_backup` | Get source from a backup |
 | `hub_get_app_config` | Read an installed app's configuration page (Rule Machine, Room Lighting, Basic Rules, HPM, etc.) — sections, inputs, values, and the pages it links to (`page.hrefs`); read a linked page with `pageName`; `includeStatus=true` adds the app's state, event subscriptions and scheduled jobs. Read-only. Read master. |
-| `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps, drivers, files with heIDs). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; surfaces `orphanDetection` / `orphanDriverDetection` when registry fetches fail; data-quality warning types: `heid-whitespace-normalized`, `heid-non-scalar-dropped`, `empty-heid`, `skipped-malformed-component` — see `hub_get_tool_guide` for full details). Read master. |
+| `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps and drivers with heIDs, bundles, files). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; when a code registry cannot be read the list still returns and `drift` holds `success: false` with the error). Read master. |
 
 `hub_get_app_config` and `hub_list_hpm_packages` are gated by the Read master (ON by default). HPM itself must be installed on the hub.
 
@@ -340,7 +340,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 |------|-------------|
 | `hub_list_devices` | List devices from the hub's Devices page list: filters (label, capability, room, tag, state, disabled, stale, changedSince), formats (summary/detailed/ids/context), field projection, cursor pages; `scope='all'` every hub device, `scope='owned'` this app's virtual devices; `deviceIds` limits the listing to those devices (ids not found come back in `deviceIdsNotFound`), and adding `waitFor` (1-20 `deviceIds`, `mode` all/any) blocks until the devices reach a value, returning a `waitFor` block with `converged`, `convergedCount` and per-device `{deviceId, finalValue, matched}` |
 | `hub_get_device` | Full device details: attributes, commands, capabilities; `mode='details'` with the relationships section lists every app that uses the device. Pass `waitFor` (`attribute` plus `expectedValue` or `expectedValues`, optional `comparator`, `stableForMs`, `timeoutMs`, `pollIntervalMs`; summary mode only) to block-poll one attribute until it matches or times out: `timeoutMs` in MILLISECONDS (default 5000ms = 5 seconds, max 60000ms); `comparator` (eq/ne/gt/gte/lt/lte/between) and `stableForMs` (debounce) refine the match. The result's `waitFor` block reports `converged`, `finalValue`, `elapsedMs`, `polledCount`, plus `timedOut` (or `nonNumericAttribute` for a numeric comparator on a non-numeric value) when it did not match; a wait that does not converge is not a tool error. Waiting BLOCKS the MCP request; prefer event-driven flows when available |
-| `hub_list_device_events` | Recent events for a device. Add `hoursBack` for a relative window (up to 7 days) or `since` for an absolute bookmark (events after an exact timestamp; round-trip a returned `date`); the response echoes `sinceMode` (`explicit`/`relative`) and the bounding field (`since` or `hoursBack`). Omit `deviceId` for mode/HSM/hub-variable/sendLocationEvent location events. |
+| `hub_list_device_events` | Recent events for a device. Add `hoursBack` for a relative window (up to 7 days) or `since` for an absolute bookmark (events after an exact timestamp; round-trip a returned `date`); the response echoes `sinceMode` (`explicit`/`relative`) and the bounding field (`since` or `hoursBack`). Pass `cursor: ''` to page, then each returned `nextCursor`. Omit `deviceId` for mode/HSM/hub-variable/sendLocationEvent location events. |
 | `hub_get_compatible_devices` | Search Hubitat's official compatible-device catalog (brands/models + their Hubitat driver) by `query`/`brand`/`protocol`/`deviceType`; paginated (`cursor`). `includeInstructions=true` adds join/exclude/factory-reset steps. Reference catalog only — NOT your installed devices. |
 | `hub_get_hub_mesh` | Read Hub Mesh — Hubitat's hub-to-hub device and variable sharing between hubs on the same LAN (NOT the Z-Wave/Zigbee radio mesh, which is `hub_get_radio_details`). Returns enabled state, the peer hubs, full-sync interval and always-fetch switch, the peer whose modes this hub follows, and the shared/linked device + hub-variable lists. Unshared devices and local hub variables come back as counts only; `includeToken=true` also returns this hub's own mesh auth token, and `cursor` pages the lists. |
 
@@ -355,7 +355,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_metrics` | Retrieve hub metrics (memory, temperature, database size, CPU load, optional database table row counts) with CSV trend history (read-only by default; does not record a new snapshot) |
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) |
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. |
 | `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default) |
 
 Monitoring tools are gated by the Read master (ON by default). The network config read is available through `hub_get_info` (`includeNetwork=true`); the automatic-backup schedule is included in `hub_list_backups` (hub scopes).
@@ -445,7 +445,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | `hub_create_device` | Create a device from a driver-type id (`deviceTypeId` from `hub_list_drivers(include='all')`); for LAN/integration/software drivers, NOT radio hardware (pair those). Also links a device a Hub Mesh peer shares (`meshSourceHubId` + `meshSourceDeviceId`) and lists and imports MQTT devices (`mqttRead`, `mqttImport`). Requires `confirm=true`, except `mqttRead`. |
 | `hub_list_devices` | List devices from the hub's Devices page list: filters (label, capability, room, tag, state, disabled, stale, changedSince), formats (summary/detailed/ids/context), field projection, cursor pages; `scope='all'` every hub device, `scope='owned'` this app's virtual devices; `deviceIds` limits the listing to those devices (ids not found come back in `deviceIdsNotFound`), and adding `waitFor` (1-20 `deviceIds`, `mode` all/any) blocks until the devices reach a value, returning a `waitFor` block with `converged`, `convergedCount` and per-device `{deviceId, finalValue, matched}` (also in `hub_read_devices`) |
 | `hub_get_device` | Full device details: attributes, commands, capabilities, and the apps that use the device. Pass `waitFor` (`attribute` plus `expectedValue` or `expectedValues`, optional `comparator`, `stableForMs`, `timeoutMs`, `pollIntervalMs`; summary mode only) to block-poll one attribute until it matches or times out: `timeoutMs` in MILLISECONDS (default 5000ms = 5 seconds, max 60000ms); `comparator` (eq/ne/gt/gte/lt/lte/between) and `stableForMs` (debounce) refine the match. The result's `waitFor` block reports `converged`, `finalValue`, `elapsedMs`, `polledCount`, plus `timedOut` (or `nonNumericAttribute` for a numeric comparator on a non-numeric value) when it did not match; a wait that does not converge is not a tool error. Waiting BLOCKS the MCP request; prefer event-driven flows when available (also in `hub_read_devices`) |
-| `hub_list_device_events` | Recent events for a device. Add `hoursBack` for a relative window (up to 7 days) or `since` for an absolute bookmark (events after an exact timestamp; round-trip a returned `date`); the response echoes `sinceMode` (`explicit`/`relative`) and the bounding field (`since` or `hoursBack`). Omit `deviceId` for mode/HSM/hub-variable/sendLocationEvent location events. (also in `hub_read_devices`) |
+| `hub_list_device_events` | Recent events for a device. Add `hoursBack` for a relative window (up to 7 days) or `since` for an absolute bookmark (events after an exact timestamp; round-trip a returned `date`); the response echoes `sinceMode` (`explicit`/`relative`) and the bounding field (`since` or `hoursBack`). Pass `cursor: ''` to page, then each returned `nextCursor`. Omit `deviceId` for mode/HSM/hub-variable/sendLocationEvent location events. (also in `hub_read_devices`) |
 | `hub_get_hub_mesh` | Read Hub Mesh config: enabled state, peer hubs, shared/linked devices + hub variables, sync interval, mode-following hub; `cursor` pages the lists, `includeToken` adds this hub's token (also in `hub_read_devices`) |
 | `hub_update_hub_mesh` | Change Hub Mesh settings: `enabled` (⚠️ needs a hub reboot to take effect), `fullRefreshInterval` (seconds, 0 = never), `modeHubId` (follow a peer hub's modes, or `'none'` for local modes), and `peerHubId`+`peerToken` (store a peer's mesh auth token, needed when that peer has UI login security). `alwaysFetchOnFullRefresh` switches the hub's always-fetch option. Also runs `refreshNow` (full sync), `reconnect`, `regenerateToken`, and `migrateLinkedDevices` (repoint linked devices after restoring one hub's backup onto another); the last two need `confirm` and a recent backup. Hubs on the same LAN find each other, and this tool does not add one by IP address; per-DEVICE sharing is `hub_update_device` (`fields.meshEnabled`/`fields.meshFullSync`) |
 
@@ -487,7 +487,7 @@ Monitoring tools are gated by the Read master (ON by default). The network confi
 | `hub_reboot` | Reboot the hub (1-3 min downtime) |
 | `hub_shutdown` | Power OFF the hub (requires physical restart) |
 | `hub_delete_device` | Permanently delete a device (**no undo**); `review` shows what the delete affects, a device apps use needs `acknowledgeAppsUsing`, and one a protected app uses or owns is refused. This server's own virtual devices are deleted with `hub_manage_virtual_device` |
-| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe + firmware (zwave/zigbee/matter), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
+| `hub_call_destructive_ops` | Destructive hub operations by `target`: radio reset/wipe (zwave/zigbee/matter/thread) + firmware (zwave/zigbee), network disconnect (WiFi/Ethernet), or cloud-controller disable/enable (**no undo / disconnects**) |
 
 All operations are disruptive. These tools are gated by the Write master (ON by default) and enforce a **three-layer safety gate**: Write master enabled + hub backup within 24 hours + explicit `confirm=true`.
 
@@ -520,7 +520,7 @@ Source code is automatically backed up before any modify/delete operation.
 |------|-------------|
 | `hub_list_backups` | List backups. Default `scope=source` lists auto-created code backups; `scope=hub_local`/`hub_cloud`/`hub`/`all` lists whole-hub database backups and the automatic-backup schedule (cloud password never returned) (also in `hub_read_apps_code`) |
 | `hub_get_backup` | Retrieve source from a code backup (also in `hub_read_apps_code`) |
-| `hub_restore_backup` | Restore app/driver to backed-up version (libraries: see `hub_update_library`). Rule snapshots (incl. Visual Rules) recreate a deleted rule. |
+| `hub_restore_backup` | Restore app/driver to backed-up version (libraries: see `hub_update_library`). Rule and app snapshots (incl. Visual Rules) recreate a deleted rule or app, except an app type the hub can neither export nor add from a restore: add that one again and set its settings from the backup. |
 | `hub_delete_backup` | Delete a whole-hub database backup (`location`: local or cloud) |
 
 Whole-hub backup *creation* is the flat core tool `hub_create_backup`.
@@ -549,23 +549,23 @@ Read tools are gated by the Read master; the delete and set-level writes by the 
 | `hub_get_memory_history` | Free OS memory and CPU load history with summary stats (Read master) (also in `hub_read_diagnostics`) |
 | `hub_call_gc` | Force a Java garbage collection; `freeJavaKB` in `hub_get_memory_history` shows the effect (Write master) |
 | `hub_get_device_health` | The hub's Troubleshooting Center findings (silent devices, low battery) and network probes (ping, gateway ping, traceroute, speedtest) (also in `hub_read_diagnostics`) |
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_radio`) |
 | `hub_list_captured_states` | List saved device state snapshots (legacy engine, hidden by default; also in `hub_read_diagnostics`) |
 | `hub_delete_captured_state` | Delete a captured device state snapshot. Omit `stateId` to delete all snapshots. Legacy engine, hidden by default. |
 
 </details>
 
 <details>
-<summary><b>hub_manage_radio</b> (6) — Z-Wave, Zigbee, and Matter radio administration</summary>
+<summary><b>hub_manage_radio</b> (6) — Z-Wave, Zigbee, Matter, and Thread radio administration</summary>
 
 | Tool | Description |
 |------|-------------|
-| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices) or Zigbee (channel, PAN ID, devices). `radio`: "zwave" or "zigbee"; omit for both. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
+| `hub_get_radio_details` | Radio info — Z-Wave (firmware, devices), Zigbee (channel, PAN ID, devices), Matter (fabric, devices) or Thread (state, channel, border routers). `radio`: "zwave", "zigbee", "matter" or "thread"; omit for Z-Wave + Zigbee. (also in `hub_read_diagnostics`, `hub_manage_diagnostics`) |
 | `hub_set_zwave` | Configure Z-Wave radio settings |
-| `hub_call_zwave` | Z-Wave radio operations including network repair (5-30 min) via `action` |
+| `hub_call_zwave` | Z-Wave radio operations including network repair, SmartStart add/edit/delete and radio reboot via `action` |
 | `hub_set_zigbee` | Configure Zigbee radio settings |
-| `hub_call_zigbee` | Zigbee radio operations via `action` |
-| `hub_call_matter` | Matter radio operations via `action` |
+| `hub_call_zigbee` | Zigbee radio reboot, network rebuild, trust center key clear (needs `confirm`), or device pairing start/status/stop via `action` |
+| `hub_call_matter` | Matter radio operations via `action`, including reinstall and unpair (both need `confirm`), and the Thread radio's `thread_` actions: enable/disable, channel, network create/join/leave, log snapshot, border router discovery |
 
 Non-destructive radio operations. Destructive radio ops (reset/wipe, firmware update) — along with network disconnects and cloud-controller disable — live in `hub_manage_destructive_ops` as `hub_call_destructive_ops`. Read tools are gated by the Read master; writes by the Write master (both ON by default).
 
@@ -595,7 +595,7 @@ Write/delete require the Write master + confirm + a recent backup.
 | `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes actions, pause and resume) |
 | `hub_set_rule_private_boolean` | Set the private boolean of one or more RM rules (`ruleId` takes an id or an array) |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. (also in `hub_read_rules`) |
-| `hub_delete_native_app` | Delete any classic native app incl. RM rules and Visual Rules (auto-snapshot first; refuses an app with child apps or devices unless `force=true`; also in `hub_manage_native_rules_and_apps`) |
+| `hub_delete_native_app` | Delete any classic native app incl. RM rules and Visual Rules (auto-snapshot first; refuses an app with child apps or devices unless `force=true`; `stateOnly=true` clears only its stored state; also in `hub_manage_native_rules_and_apps`) |
 | `hub_get_visual_rule` | Read one Visual Rules Builder rule: name, paused, activation and its JSON document (also in `hub_read_rules`) |
 | `hub_set_visual_rule` | Create, replace or rename a Visual Rules Builder rule from the hub's own rule document; the hub checks it before it is saved, so a refused edit leaves the rule as it was and a refused create leaves nothing behind. Delete with `hub_delete_native_app`. |
 
@@ -612,12 +612,12 @@ Reads (`hub_list_rules`, `hub_get_rule`, `hub_get_visual_rule`) are gated by the
 | `hub_call_rule` | Run the actions of one or more rules, or stop, start, pause or resume them, through each rule's own page buttons (`ruleId` takes an id or an array; `action` (required): "actions"/"stop"/"start"/"pause"/"resume"; a Visual Rule takes actions, pause and resume) |
 | `hub_set_rule_private_boolean` | Set the private boolean of one or more RM rules (`ruleId` takes an id or an array) |
 | `hub_set_rule` | Read, create, update or use native RM editor forms. Omit operation for help; unconfirmed writes return argument schemas. |
-| `hub_set_native_app` | Create, update or drive the native forms of every other classic app, user and community apps included (`operation`: create/update/form). Omit operation for help; unconfirmed writes return argument schemas. |
+| `hub_set_native_app` | Create, update or drive the native forms of every other classic app, user and community apps included, group child apps, change a user app's type, write Climate Scheduler settings, or turn a room's Room Occupancy Lighting on or off (`operation`: create/update/form/group/set_type/config). Omit operation for help; unconfirmed writes return argument schemas. |
 | `hub_set_app_disabled` | Enable or disable an installed app without deleting it. |
-| `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting; refuses one with child apps or devices unless `force=true`). |
-| `hub_clone_native_app` | Clone an existing classic SmartApp via Hubitat's `appCloner` endpoint (deep: child apps + pause state copy, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
-| `hub_export_native_app` | Export a classic SmartApp to JSON and persist it to File Manager (round-trippable with `hub_import_native_app`). |
-| `hub_import_native_app` | Import previously-exported app JSON into a new instance (keeps the original's pause state, so a paused rule's copy is enabled and paused, and a stopped rule's copy runs; `stageDisabled` lands it disabled). Returns the new `appId`. |
+| `hub_delete_native_app` | Delete a classic native app (auto-snapshot to File Manager before deleting; refuses one with child apps or devices unless `force=true`), or clear only its stored state with `stateOnly=true`. |
+| `hub_clone_native_app` | Clone an existing classic SmartApp with the hub's own export and import (deep: child apps + pause state copy, and a stopped rule's copy runs; `stageDisabled` disables it right after it is created). Returns the new app's id as `newAppId`. |
+| `hub_export_native_app` | Export a classic SmartApp to JSON, also to File Manager with `saveAs` (round-trippable with `hub_import_native_app`). |
+| `hub_import_native_app` | Import previously-exported app JSON into a new instance (keeps the original's pause state, so a paused rule's copy is enabled and paused, and a stopped rule's copy runs; `stageDisabled` disables it right after it is created). Returns the new app's id as `newAppId`. |
 | `hub_get_rule` | Read one Rule Machine rule, Button Rule or Basic Rule without opening its page: its health (broken state and broken rows by native id, paused/stopped, private boolean, disabled actions, block structure and live subscription/job counts) and, for a Rule Machine 5.1 rule or Button Rule, its actions, conditions, triggers, expressions, settings and local variables; a Basic Rule's settings. Any other app returns its health alone. (also in `hub_read_rules`) |
 
 Reads are gated by the Read master; create/update/delete by the Write master (with `confirm=true` + a recent backup). Both masters are ON by default. Native editor operations use returned controls; unsupported app variants remain explicit capability gaps. `hub_set_native_app` covers every other classic app: create a built-in app type, update a page's fields, or run the same native form steps on any app. RM actions, triggers, expressions and local variables use `hub_set_rule` rather than generic shortcut fields.
@@ -629,9 +629,9 @@ Reads are gated by the Read master; create/update/delete by the Write master (wi
 
 | Tool | Description |
 |------|-------------|
-| `hub_update_mcp_settings` | Update one or more of the MCP rule app's own settings (toggles, log level, tuning params, and the device-access scope `selectedDevices` — pass `{mode:"replace"/"add"/"remove", ids:[...], allowEmpty?}` or a bare array of device IDs as the replace shorthand; ids are validated against the hub; refuses to empty the scope unless `allowEmpty`). Also sets `bypassDeviceAllowlist` (bool, default OFF) — ⚠ DANGEROUS: when ON, all native device operations reach ANY device on the hub by id, including inventory, state, commands, updates, history, dependents, health, and both swap/replace endpoints; virtual inventory and virtual deletion remain MCP-child ownership scoped, while administrative force-delete uses its separate confirmation/backup gate. Hub logs remain readable regardless of device selection, including device-filtered logs (effect independent of Developer Mode). Any other setting on the app pages is writable too, except the UI-only `enableWrite`, `enableDeveloperMode`, `disabled_tools`, `disabled_gateways`, `protectedAppIds` and `additionalAllowedOrigins`. |
+| `hub_update_mcp_settings` | Update one or more of the MCP rule app's own settings (toggles, log level, tuning params, and the device-access scope `selectedDevices` — pass `{mode:"replace"/"add"/"remove", ids:[...], allowEmpty?}` or a bare array of device IDs as the replace shorthand; ids are validated against the hub; refuses to empty a scope that has devices unless `allowEmpty`, while an already empty scope is accepted; deleted devices the hub still keeps in the setting are cleared and listed in `removedMissing`). Also sets `bypassDeviceAllowlist` (bool, default OFF) — ⚠ DANGEROUS: when ON, all native device operations reach ANY device on the hub by id, including inventory, state, commands, updates, history, dependents, health, and both swap/replace endpoints; virtual inventory and virtual deletion remain MCP-child ownership scoped, while administrative force-delete uses its separate confirmation/backup gate. Hub logs remain readable regardless of device selection, including device-filtered logs (effect independent of Developer Mode). Any other setting on the app pages is writable too, except the UI-only `enableWrite`, `enableDeveloperMode`, `disabled_tools`, `disabled_gateways`, `protectedAppIds` and `additionalAllowedOrigins`. |
 
-The **Developer Mode** pattern — for LLM-agent and CI/CD pipelines that need to manage the MCP rule app's own configuration and device-access scope without manual UI intervention. Additional self-admin tools (true Hub Variables namespace support, artifact cleanup) are planned as follow-ups under the same toggle. Requires opt-in **Enable Developer Mode Tools** setting (default OFF). Each successful write is logged at WARN level for audit.
+The **Developer Mode** pattern — for LLM-agent and CI/CD pipelines that need to manage the MCP rule app's own configuration and device-access scope without manual UI intervention. Requires opt-in **Enable Developer Mode Tools** setting (default OFF). Each successful change is logged at WARN level for audit, whatever the MCP log level.
 
 </details>
 
@@ -850,14 +850,14 @@ Under **Settings > Advanced > Per-client access tokens** you can give an MCP cli
 - **Local / cloud** — which endpoints this token may use (the main-page endpoint switches still apply).
 - **Tool names** — the client's own tool-name number, or the same as the main token, or none.
 
-The client sees only its tools in `tools/list`, the gateway catalogs and `hub_search_tools`. A call it may not make is refused with a message naming the client and what blocks it, and `hub_get_info` returns its access under `clientAccess`. MCP log entries made during a client's request carry the client's name, and `recentWrites` shows a client only its own writes. **Rotate** issues a new token for that client (its URL changes); **Revoke** removes it. Either takes effect at once, even though the hub itself keeps accepting the old token for up to a minute. Access tokens in tool results are always masked for a client token. With Developer Mode on, the main token can do all of this through `hub_update_mcp_settings` (`clientToken`: list, create, update, rotate, revoke).
+The client sees only its tools in `tools/list`, the gateway catalogs and `hub_search_tools`. A call it may not make is refused with a message naming the client and what blocks it, and `hub_get_info` returns its access under `clientAccess`. MCP log entries made during a client's request carry the client's name, and `recentWrites` shows a client only its own writes. **Rotate** issues a new token for that client (its URL changes); **Revoke** removes it. Either takes effect at once, even though the hub itself keeps accepting the old token for up to a minute. Access tokens in tool results are always masked for a client token. With Developer Mode on, the main token can do all of this through `hub_update_mcp_settings` (`clientToken`: list, create, update, rotate, revoke, revokeUntracked).
 
 </details>
 
 <details>
 <summary><b>Protected apps</b></summary>
 
-The **Protected apps** picker on the app's **Advanced** page blocks generic app, native-rule, and Dashboard mutations (Easy and legacy) for selected installed apps, and deleting a device one of them uses or owns (the MCP server's own use of a device does not count). It defaults to the MCP server itself on new installs and upgrades, and preserves later choices, including an empty list. Protection applies even with Developer Mode on. Read-only inspection and authorized dedicated Developer Mode settings/package maintenance remain available. Change the selection there, then return to the main page and click **Done** to apply it.
+The **Protected apps** picker on the app's **Advanced** page blocks generic app, native-rule, and Dashboard mutations (Easy and legacy) for selected installed apps, and deleting a device one of them uses or owns (the MCP server's own use of a device does not count). It also blocks `hub_set_hsm` when HSM is selected (commands that act on HSM rules also when an HSM rule is), and switching Mode Managers when a Mode Manager app is. It defaults to the MCP server itself on new installs and upgrades, and preserves later choices, including an empty list. Protection applies even with Developer Mode on. Read-only inspection and authorized dedicated Developer Mode settings/package maintenance remain available. Change the selection there, then return to the main page and click **Done** to apply it.
 
 </details>
 
@@ -1037,6 +1037,13 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.11** - fix: modes and HSM tools report what the hub did. PRs: [#683](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/683)
+- **v6.2.10** - fix: refuse bad arguments to hub_update_mcp_settings, hub_search_tools and hub_get_tool_guide. PRs: [#685](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/685)
+- **v6.2.9** - feat: rebuild native app clone, import and export on the hub's own calls, and add stateOnly delete. PRs: [#671](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/671)
+- **v6.2.8** - feat: remove deleted devices from an app's device picker. PRs: [#701](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/701)
+- **v6.2.7** - chore(deps): update dependency renovate to v45.57.3 ([#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), @app/renovate); test: size the tool list with the legacy rule engine hidden; feat: rework the hub admin and update tools. PRs: [#695](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/695), [#699](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/699), [#676](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/676)
+- **v6.2.6** - feat: Thread radio tool and the remaining radio actions; Zigbee channel scan completes over the cloud. PRs: [#629](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/629)
+- **v6.2.5** - chore: approve a review whose only findings are nitpicks; ci: ask the hub host over a fixed route; ci: check for a hub write in flight with the fast app list; fix: read app page buttons and page rules from the hub instead of hand-written patterns. PRs: [#694](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/694), [#697](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/697), [#698](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/698), [#696](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/696)
 - **v6.2.4** - fix: faster MCP settings updates and native app backups; e2e suite trimmed to one live case per mechanism. PRs: [#692](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/692)
 - **v6.2.3** - feat: safer device delete, hub-sourced virtual types, MQTT device import and a device tag filter. PRs: [#681](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/681)
 - **v6.2.2** - feat: logs and metrics tools: hub_get_logs minLevel/summary/fresh, hub_get_metrics CPU and table rows, hub_delete_logs past logs, owner jobs and device stats. PRs: [#651](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/651)
