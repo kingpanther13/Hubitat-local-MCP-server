@@ -1009,11 +1009,14 @@ private String _bugReportScrubSecrets(String text) {
         // a ] or } inside it (ab}cd) is part of the value, and so is one that cannot close the row's own bracket (a } in [ ]).
         String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
         // A loose row ends at its own bracket, so the next row's name is not read; a list inside it ([on, off]) is crossed whole.
-        String looseGap = /(?:\\*+')?+(?:[^{}\[\]]|\[[^{}\[\]]{0,64}+\]){0,256}?(?<![\w.-])\\*+'?+/
+        // The gap stops at the first key that fits, read as a possessive loop: a lazy group recurses once per character.
+        def looseGap = { String stop -> /(?:\\*+')?+(?:(?!(?<![\w.-])\\*+'?+${stop})(?:[^{}\[\]]|\[[^{}\[\]]{0,64}+\])){0,256}+(?<![\w.-])\\*+'?+/ }
         def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
         def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
-        def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
-        def looseName = src =~ /\G${looseGap}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
+        String valueKey = /(?:current)?[vV]alue\\*+'?+\s*+:/
+        String nameKey = /name\\*+'?+\s*+:\s*+\\*+'?+[\w. -]/
+        def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap(valueKey)}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
+        def looseName = src =~ /\G${looseGap(nameKey)}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
         String entryEnd = /,(?![ \t]*+'?+[\w.-]++'?+[ \t]*+:)/
         // A bracket pair inside the value (correct[ bracket] horse) is crossed whole, so its closer does not end the row.
         String inner = /\[[^\[\]{}\r\n]{0,64}+\]|\{[^\[\]{}\r\n]{0,64}+\}/

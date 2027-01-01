@@ -161,7 +161,7 @@
   "_bugReportScrubSecrets | /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/": "arg",
   "_bugReportScrubSecrets | /\\G${code}(?:\\s*+(?:(?:[,;&]|and\\b)\\s*+)?+${code})*+/": "arg",
   "_bugReportScrubSecrets | /\\G${code}/": "arg",
-  "_bugReportScrubSecrets | /\\G${looseGap}name\\\\*+'?+\\s*+:\\s*+\\\\*+'?+([\\w. -]++)/": "arg",
+  "_bugReportScrubSecrets | /\\G${looseGap(nameKey)}name\\\\*+'?+\\s*+:\\s*+\\\\*+'?+([\\w. -]++)/": "arg",
   "_bugReportScrubSecrets | /\\G${rowGap}name\\\\*+\"\\s*+:\\s*+\\\\*+\"([\\w. -]++)\\\\*+\"/": "arg",
   "_bugReportScrubSecrets | /\\G(?:${inner}|[^,\\]\\r\\n]|\\](?![\\s,\\])}]|\\z)|${entryEnd})++/": "arg",
   "_bugReportScrubSecrets | /\\G(?:${inner}|[^,\\]}\\r\\n]|[\\]}](?![\\s,\\])}]|\\z)|${entryEnd})++/": "arg",
@@ -179,7 +179,7 @@
   "_bugReportScrubSecrets | /\\G[^\\s,()\\[\\]{}\"'\\\\]++/": "arg",
   "_bugReportScrubSecrets | /\\G[^{}]{0,256}?\"command\\\\*+\"\\s*+:\\s*+\\\\*+\"setCode\\\\*+\"/": "arg",
   "_bugReportScrubSecrets | /\\G\\\\*+\"([\\w. -]++)${rowGap}(?:current)?[vV]alue\\\\*+\"\\s*+:\\s*+/": "arg",
-  "_bugReportScrubSecrets | /\\G\\\\*+'?+([\\w. -]++)${looseGap}(?:current)?[vV]alue\\\\*+'?+\\s*+:\\s*+/": "arg",
+  "_bugReportScrubSecrets | /\\G\\\\*+'?+([\\w. -]++)${looseGap(valueKey)}(?:current)?[vV]alue\\\\*+'?+\\s*+:\\s*+/": "arg",
   "toolGenerateBugReport | (!(privacyMode in [\"private\", \"public\"]": "arg"
  },
  "libraries/mcp-devices-lib.groovy": {

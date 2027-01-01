@@ -3093,6 +3093,28 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def "a loose row with no key to end it is scrubbed on a small stack: #shape"() {
+        given: 'the hub runs a request on a small thread stack, and a debug log line scrubs the whole response'
+        String text = head + ('x; ' * 85) + ' then token=s3cretQ9 here'
+        String out = null
+        Throwable failed = null
+
+        when: 'a lazy gap read as a group recursed once per character and overflowed a hub tool guide section'
+        def worker = new Thread(null, { try { out = script._bugReportScrubSecrets(text) } catch (Throwable t) { failed = t } } as Runnable, 'small-stack', 128L * 1024)
+        worker.start()
+        worker.join()
+
+        then:
+        failed == null
+        out.endsWith('token=<redacted> here')
+
+        where:
+        shape                 | head
+        'name first'          | 'name:.'
+        'value first'         | "value:a, 'name'"
+    }
+
+    @Unroll
     def "a long run of key-like characters is scrubbed in linear time: #shape"() {
         given:
         String text = (unit * (60000 / unit.size())) + tail + ' then token=s3cretQ9 here'
