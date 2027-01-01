@@ -1037,6 +1037,7 @@ Have an idea or a feature request? [Open an issue](https://github.com/kingpanthe
 
 ## Version History
 
+- **v6.2.11** - fix: modes and HSM tools report what the hub did. PRs: [#683](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/683)
 - **v6.2.10** - fix: refuse bad arguments to hub_update_mcp_settings, hub_search_tools and hub_get_tool_guide. PRs: [#685](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/685)
 - **v6.2.9** - feat: rebuild native app clone, import and export on the hub's own calls, and add stateOnly delete. PRs: [#671](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/671)
 - **v6.2.8** - feat: remove deleted devices from an app's device picker. PRs: [#701](https://github.com/kingpanther13/Hubitat-local-MCP-server/pull/701)
