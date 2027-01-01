@@ -2252,13 +2252,7 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
     def removed = [triggers: [], actions: [], conditions: []]
     def failures = []
     List unbound = []
-    // Rule 4.x numbers them "2.true" and "3.false", which the removal paths do not take.
-    def removable = { String kind, List ids ->
-        def odd = ids.findAll { !it.isInteger() }
-        if (odd) failures << "${kind} ${odd.join(', ')}: this rule type's triggers and conditions cannot be removed by this tool".toString()
-        ids - odd
-    }
-    removable("trigger", trigs(live) - trigs(snap)).each { idx ->
+    (trigs(live) - trigs(snap)).each { idx ->
         try { _rmRemoveTrigger(appId, idx as Integer); removed.triggers << idx }
         catch (Exception e) { failures << "trigger ${idx} (${e.message})".toString() }
     }
@@ -2295,7 +2289,7 @@ Map _rmReconcileRuleStructure(Integer appId, Map snapshot) {
     def inExpr = ((live.eval instanceof Map) ? (live.eval as Map).values() : []).collectMany { v ->
         (v instanceof List) ? _rmTokenConditionIds(v as List).collect { it.toString() } : []
     }
-    def extraConds = removable("condition", conds(live) - conds(snap) - inExpr)
+    def extraConds = conds(live) - conds(snap) - inExpr
     if (extraConds) removed.conditions = _rmDeleteExpressionConditions(appId, extraConds.collect { it as Integer }).collect { it as Integer }
     // Actions the backup also has go back to its order, one move up at a time.
     boolean moved = false

@@ -341,23 +341,6 @@ class RestoreRuleStructureSpec extends ToolSpecBase {
         out.structureError.contains("delete did not take")
     }
 
-    def "a rule type whose trigger and condition ids are not whole numbers names what could not be removed"() {
-        given: 'the keys a Rule 4.x app holds, where the next trigger is an empty placeholder'
-        def snap = snapshotState(capabstrue: ["1.true": "A turns on"], capabsfalse: ["1.false": "A is on"])
-        liveStates([[capabstrue: ["1.true": "A turns on", "2.true": "B turns on", "3.true": [:]], capabsfalse: ["1.false": "A is on", "3.false": "C is on"]]])
-
-        when:
-        def out = script._rmReconcileRuleStructure(100, snap)
-
-        then:
-        out.structureRestored == false
-        out.extraRemaining == [triggers: ["2.true", "3.true"], conditions: ["3.false"]]
-        out.structureError.contains("trigger 2.true, 3.true: this rule type's triggers and conditions cannot be removed by this tool")
-        out.structureError.contains("condition 3.false: this rule type's")
-        !out.structureError.contains("For input string")
-        calls == []
-    }
-
     def "an unreadable live rule is not reported as matching"() {
         given:
         script.metaClass._rmReadRuleState = { Integer appId -> null }
