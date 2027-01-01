@@ -3618,7 +3618,7 @@ private Map _holdEarlierUndo(String undoKey, String backupKey, String liveHash) 
         if (earlier?.sourceHash == liveHash) earlier = _itemBackupManifest().get(key) ?: earlier
         if (!(earlier instanceof Map) || earlier.deletePending) return null
         if (!earlier.sizeBytes) earlier = earlier + [sizeBytes: null]
-        _publishItemBackup(key, earlier, [backupKey, undoKey])
+        _publishItemBackup(key, earlier + [sizeBytes: 0], [backupKey, undoKey])
         return [key: key, entry: earlier, undoKey: undoKey, backupKey: backupKey]
     }.call(null)
 }
