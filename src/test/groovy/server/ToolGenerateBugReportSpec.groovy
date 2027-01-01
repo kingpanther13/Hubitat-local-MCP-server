@@ -2789,6 +2789,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'wifiKey: sunshinehouse'                                         | 'wifiKey: <redacted>'
         'wi_fi_key: sunshinehouse'                                       | 'wi_fi_key: <redacted>'
         'wi.fi.key: sunshinehouse'                                       | 'wi.fi.key: <redacted>'
+        'wi__fi_key: sunshinehouse'                                      | 'wi__fi_key: <redacted>'
+        'wifi__key: sunshinehouse'                                       | 'wifi__key: <redacted>'
+        'basic__auth: dXNlcjpwYXNz'                                      | 'basic__auth: <redacted>'
         "[name:wifiKey, values:[a, b], value:abcdefgh]"                  | "[name:wifiKey, values:[a, b], value:<redacted>]"
         'password:'                                                      | 'password:'
         "{'name':'apiKey','values':['a','b'],'value':'fakeRow6key'}"     | "{'name':'apiKey','values':['a','b'],'value':'<redacted>'}"

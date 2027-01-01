@@ -956,12 +956,12 @@ private String _bugReportScrubSecrets(String text) {
         }
         // The [start, end] to hide in the value at `from`, or null to keep it. `json`: the name was quoted.
         def valueSpan = { String name, int from, String sep, boolean json ->
-            def ending = name =~ /(?i)(?:(authorization|(?:basic|digest)[._ -]?auth)|(cookies?)|codes?|pins?)\z/
+            def ending = name =~ /(?i)(?:(authorization|(?:basic|digest)[._ -]*+auth)|(cookies?)|codes?|pins?)\z/
             boolean ends = ending.find()
             boolean cookies = ends && ending.group(2) != null
             boolean header = cookies || (ends && ending.group(1) != null)
             boolean codes = ends && !header
-            boolean password = name =~ /(?i)pass|pwd|psw|pw\z|(?:wi[._ -]?fi|wpa|wep|preshared|network)[._ -]?keys?\z/
+            boolean password = name =~ /(?i)pass|pwd|psw|pw\z|(?:wi[._ -]*+fi|wpa|wep|preshared|network)[._ -]*+keys?\z/
             if (!header && matchAt(flag, from)) return null
             def span = quoted(from, json)
             if (span != null) return span
