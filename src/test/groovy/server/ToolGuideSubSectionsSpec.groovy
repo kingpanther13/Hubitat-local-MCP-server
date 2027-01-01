@@ -108,7 +108,7 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         'hub_admin_write_overview'      | '## Admin, System & Destructive Write Tools'                  | '### hub_list_modes'
         'hub_admin_write_destructive'   | '### Destructive Write Tools - Pre-Flight Checklist'          | '### hub_call_zwave'
         'hub_admin_write_code'          | '### hub_create_app'                                          | '### hub_update_firmware'
-        'hub_admin_write_system'        | '### hub_set_mode_manager'                                    | '### hub_update_package'
+        'hub_admin_write_system'        | '### hub_update_mcp_settings'                                 | '### hub_update_package'
         'performance_overview'          | '## Performance Tips'                                         | '### hub_get_radio_details'
         'performance_devices'           | '### hub_list_devices'                                        | '### hub_get_metrics'
         'performance_diagnostics'       | '### hub_get_radio_details'                                      | '### hub_list_devices'
@@ -216,19 +216,23 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         sections.every { k, v -> (v as String).getBytes('UTF-8').length < 60000 }
     }
 
-    def "the device write tools have their own top-level section, and hub_admin_write keeps none of their blocks"() {
-        // One Groovy string constant is capped at 65,535 UTF-8 bytes; hub_admin_write outgrew it with the device blocks.
+    def "#key is its own top-level section, and hub_admin_write keeps none of its blocks"() {
+        // One Groovy string constant is capped at 65,535 UTF-8 bytes; hub_admin_write outgrew it with these blocks.
         given:
         def sections = script.getToolGuideSections()
-        def devices = script.toolGetToolGuide('hub_admin_write_devices')
+        def own = script.toolGetToolGuide(key)
 
         expect:
-        devices.success == true
-        devices.parentSection == null
-        ['### hub_call_device_command', '### hub_call_device_swap', '### hub_call_device_replace',
-         '### hub_create_device'].every { (devices.content as String).contains(it) && !(sections['hub_admin_write'] as String).contains(it) }
-        sections.keySet().toList().indexOf('hub_admin_write_devices') == sections.keySet().toList().indexOf('hub_admin_write_radios') + 1
+        own.success == true
+        own.parentSection == null
+        tools.every { (own.content as String).contains("### ${it}\n") && !(sections['hub_admin_write'] as String).contains("### ${it}\n") }
+        sections.keySet().toList().indexOf(key) == sections.keySet().toList().indexOf('hub_admin_write') + offset
         sections.every { k, v -> (v as String).getBytes('UTF-8').length < 60000 }
+
+        where:
+        key                       | offset | tools
+        'hub_admin_write_devices' | 2      | ['hub_call_device_command', 'hub_call_device_swap', 'hub_call_device_replace', 'hub_create_device']
+        'hub_admin_write_modes'   | 3      | ['hub_list_modes', 'hub_manage_mode', 'hub_set_mode_manager', 'hub_get_hsm_status', 'hub_set_hsm']
     }
 
     @spock.lang.Unroll
@@ -316,7 +320,8 @@ class ToolGuideSubSectionsSpec extends ToolSpecBase {
         enumKeys.indexOf('hub_admin_write_overview') == enumKeys.indexOf('hub_admin_write') + 1
         enumKeys.indexOf('hub_admin_write_radios') == enumKeys.indexOf('hub_admin_write_system') + 1
         enumKeys.indexOf('hub_admin_write_devices') == enumKeys.indexOf('hub_admin_write_radios') + 1
-        enumKeys.indexOf('hub_admin_settings') == enumKeys.indexOf('hub_admin_write_devices') + 1
+        enumKeys.indexOf('hub_admin_write_modes') == enumKeys.indexOf('hub_admin_write_devices') + 1
+        enumKeys.indexOf('hub_admin_settings') == enumKeys.indexOf('hub_admin_write_modes') + 1
         enumKeys.indexOf('builtin_app_tools_overview') == enumKeys.indexOf('builtin_app_tools') + 1
         enumKeys.last() == 'slow_ops'
     }

@@ -14574,12 +14574,91 @@ def updated() {}
     @test("system_tools")
     def test_get_modes(self) -> None:
         result = self.client.call_tool("hub_list_modes")
-        # Should have modes list and currentMode
-        assert result is not None, "hub_list_modes returned None"
-        # Accept various response shapes
-        has_modes = ("modes" in result if isinstance(result, dict) else isinstance(result, list))
-        assert has_modes or "currentMode" in result, \
-            f"hub_list_modes response missing modes/currentMode: {list(result.keys()) if isinstance(result, dict) else type(result)}"
+        assert isinstance(result, dict), f"hub_list_modes returned {type(result).__name__}"
+        modes = result.get("modes")
+        assert isinstance(modes, list) and modes, f"hub_list_modes returned no modes: {sorted(result.keys())}"
+        for m in modes:
+            assert {"id", "name", "icon"} <= set(m.keys()), f"mode entry missing id/name/icon: {m}"
+        current_id = result.get("currentModeId")
+        assert current_id is not None, f"hub_list_modes missing currentModeId: {sorted(result.keys())}"
+        current = next((m for m in modes if str(m.get("id")) == str(current_id)), None)
+        assert current is not None and current.get("name") == result.get("currentMode"), \
+            f"currentMode {result.get('currentMode')!r} does not match currentModeId {current_id!r}: {modes}"
+        mm = result.get("modeManager")
+        if isinstance(mm, dict):
+            assert {"selected", "appId", "legacyAppId", "easyModeManagerAppId"} <= set(mm.keys()), \
+                f"modeManager block missing keys: {mm}"
+            assert "easyConditions" in mm or mm.get("easyConditionsUnavailable"), \
+                f"modeManager has neither easyConditions nor easyConditionsUnavailable: {mm}"
+
+        # HSM leg: read the status; never arm intrusion on a real hub from e2e. When HSM is installed, send only
+        # commands that leave its state as it is; when it is not, set_hsm must refuse.
+        hsm = self.client.call_tool("hub_get_hsm_status", {})
+        assert isinstance(hsm, dict) and "status" in hsm, f"hub_get_hsm_status shape: {hsm}"
+        assert not {"statusText", "armCommands", "alert"} & set(hsm), f"hub_get_hsm_status still carries dropped keys: {hsm}"
+        print(f"    HSM status: {hsm.get('status')!r}")
+        if hsm.get("status") is None:
+            assert "not set up" in (hsm.get("note") or ""), f"no HSM status and no setup note: {hsm}"
+            try:
+                self.client.call_tool("hub_set_hsm", {"armCommand": "disarm"})
+            except McpToolError as exc:
+                assert "nothing was sent" in str(exc), f"set_hsm without HSM: unexpected error: {exc}"
+            else:
+                raise AssertionError("hub_set_hsm succeeded on a hub without HSM")
+        else:
+            assert "lastAlertError" not in hsm and "lastAlert" in hsm, f"HSM alert history not read: {hsm}"
+            assert "stateError" not in hsm and "activeAlert" in hsm and isinstance(hsm.get("monitoring"), list), \
+                f"HSM's own state not read: {hsm}"
+            assert not any(e.startswith(("pushed", "switch")) for e in hsm["monitoring"]), f"a button or switch is not a monitored sensor: {hsm}"
+            assert "exitDelayEnds" not in hsm or str(hsm["status"]).startswith("arming"), f"HSM exit delay: {hsm}"
+            assert isinstance(hsm.get("rules"), list) and all({"id", "name"} <= set(r) and isinstance(r.get("armed"), bool)
+                                                             for r in hsm["rules"]), f"HSM rules: {hsm}"
+            if hsm["lastAlert"] is not None:
+                assert {"value", "date", "description"} <= set(hsm["lastAlert"]), f"lastAlert keys: {hsm}"
+            # An arming... status is skipped: its exit delay can end before the command.
+            status = hsm["status"]
+            assert not hsm.get("disabled"), "the test hub's HSM app is disabled: enable it in the hub UI"
+            same = {"armedAway": "armAway", "armedHome": "armHome", "armedNight": "armNight"}.get(status)
+            if same:
+                rt = self.client.call_tool("hub_set_hsm", {"armCommand": same})
+                assert rt.get("success") is True and rt.get("status") == status, f"no-change set_hsm: {rt}"
+                assert "nothing was sent" in (rt.get("note") or ""), f"no-change set_hsm should send nothing: {rt}"
+            elif status in ("disarmed", "allDisarmed") and hsm["activeAlert"] is None:
+                # These are sent although nothing changes. disarm arms the HSM rules when none is armed, so it is
+                # sent only when one is; disarmRules is sent only when none is.
+                noop = "disarmRules" if not any(r["armed"] and not r.get("disabled") for r in hsm["rules"]) else "disarm" if status == "disarmed" else None
+                for command in filter(None, (noop, "cancelAlerts")):
+                    sent = self.client.call_tool("hub_set_hsm", {"armCommand": command})
+                    assert sent.get("success") is True and sent.get("status") == status, f"{command}: {sent}"
+                    assert "outcomeUnknown" not in sent, f"{command} was not confirmed: {sent}"
+                    assert "nothing was sent" not in (sent.get("note") or ""), f"{command} was not sent: {sent}"
+                    if command == "disarmRules":
+                        # HSM reports every enabled rule, also one that was not armed.
+                        assert sorted(sent.get("rulesDisarmed") or []) == sorted(r["name"] for r in hsm["rules"] if not r.get("disabled")), \
+                            f"HSM's own rule events were not reported: {sent}"
+                after = self.client.call_tool("hub_get_hsm_status", {})
+                assert (after["status"], after["rules"], after["activeAlert"]) == (status, hsm["rules"], None), \
+                    f"HSM changed: before {hsm}, after {after}"
+                # A disabled HSM app ignores every command, so nothing is sent to it.
+                found = self.client.call_tool("hub_list_apps", {"scope": "instances", "nameFilter": "Safety Monitor"})
+                hsm_id = next(a["id"] for a in found["apps"] if "Safety Monitor" in str(a.get("type")))
+                try:
+                    self._set_app_disabled(hsm_id, True)
+                    off = self.client.call_tool("hub_get_hsm_status", {})
+                    assert off.get("disabled") is True and off["monitoring"] == [], f"disabled HSM app not reported: {off}"
+                    try:
+                        refused = self.client.call_tool("hub_set_hsm", {"armCommand": "disarm"})
+                    except McpToolError as exc:
+                        refused = str(exc)
+                    assert "The HSM app is disabled" in str(refused) and "Nothing was sent" in str(refused), \
+                        f"set_hsm with HSM disabled: {refused}"
+                finally:
+                    self._set_app_disabled(hsm_id, False)
+                back = self.client.call_tool("hub_get_hsm_status", {})
+                assert "disabled" not in back and all(back[k] == hsm[k] for k in ("status", "monitoring", "rules")), \
+                    f"HSM changed after it was enabled again: before {hsm}, after {back}"
+            else:
+                print(f"    [SKIP] HSM is {status!r} with alert {hsm['activeAlert']}; set_hsm round-trip skipped")
 
     @test("system_tools")
     def test_get_network_settings(self) -> None:
@@ -14991,7 +15070,7 @@ def updated() {}
         # picks the mode with that id, and a create reports the NEW mode's id. A name the hub refuses
         # changes nothing. The id used as the name belongs to an anchor mode this test makes, so modes
         # left by a run stopped midway are recognisable.
-        anchor_name, early_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly"
+        anchor_name, early_name, new_name = f"{PREFIX}ModeId", f"{PREFIX}ModeEarly", f"{PREFIX}ModeNew"
         too_long = "x" * 600
 
         def listed() -> list:
@@ -15009,18 +15088,21 @@ def updated() {}
 
         modes = listed()
         anchors = {str(m["id"]) for m in modes if m.get("name") == anchor_name}
-        delete_made(modes, anchors | {anchor_name, early_name})
+        delete_made(modes, anchors | {anchor_name, anchor_name.swapcase(), early_name, new_name})
         modes = listed()
         known = {str(m.get("id")) for m in modes}
         taken = None
         try:
             # Made before the anchor, so it is listed before it: a lookup that takes the first match finds this one.
             early = str(mode("create", name=early_name).get("modeId"))
-            taken = str(mode("create", name=anchor_name).get("modeId"))
+            taken = str(mode("create", name=new_name).get("modeId"))
             made = {str(m["id"]): m.get("name") for m in listed() if str(m["id"]) not in known}
-            assert made == {early: early_name, taken: anchor_name}, f"the creates returned ids {early} and {taken}: {made}"
-            if taken in {str(m.get("name")) for m in modes}:
-                raise SkipTest(f"this hub already has a mode named {taken}, the id the anchor mode got")
+            assert made == {early: early_name, taken: new_name}, f"the creates returned ids {early} and {taken}: {made}"
+            # Checked before any mode gets the anchor's name: cleanup deletes every mode named like an anchor's id.
+            clash = {early, taken} & {str(m.get("name")) for m in modes}
+            if clash:
+                raise SkipTest(f"this hub already has a mode named like an id this test got: {sorted(clash)}")
+            mode("rename", mode=taken, name=anchor_name)
             mode("rename", mode=early, name=taken)
             # `early` is now named like the anchor's id: the id must still pick the anchor.
             mode("rename", mode=taken, name=anchor_name)
@@ -15031,20 +15113,28 @@ def updated() {}
             made = {str(m["id"]): str(m.get("name")) for m in listed() if str(m["id"]) not in known}
             assert new_id not in (early, taken) and made == {early: taken, taken: anchor_name, new_id: taken}, \
                 f"a second mode {taken!r} must return its own id, not {new_id}: {made}"
-            # The hub activates by name, so it cannot tell two modes of one name apart.
+            # The hub activates by name, so it cannot tell two modes of one name apart: refused by id and by name.
+            mode("rename", mode=early, name=anchor_name)
             current = self.client.call_tool("hub_list_modes", {}).get("currentMode")
             try:
-                self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": new_id}, "shares the name")
+                self._expect_tool_refusal("hub_manage_mode", {"action": "activate", "mode": early}, "shares the name")
+                self._expect_tool_refusal("hub_manage_mode", {"action": "delete", "mode": anchor_name, "confirm": True}, "matches 2 modes")
             finally:
                 if self.client.call_tool("hub_list_modes", {}).get("currentMode") != current:
                     mode("activate", mode=current)
+            # Names that differ only by case: the exact one is picked, not the first in the list. The anchor is last.
+            mode("delete", mode=new_id, confirm=True)
+            made.pop(new_id)
+            mode("rename", mode=early, name=anchor_name.swapcase())
+            assert mode("delete", mode=anchor_name, confirm=True).get("deletedModeId") == taken, "delete must take the exact name"
+            made.pop(taken)
             refused = self.client.call_tool_failure("hub_manage_mode", {"action": "create", "name": too_long})
             assert "Nothing was changed" in str(refused.get("note")), f"a refused create must say nothing changed: {refused}"
             assert {str(m.get("id")) for m in listed()} == known | set(made), "a refused create must leave the modes as they were"
         finally:
             # A failed delete stops here with the anchor still in place, so the next run can finish the job.
             try:
-                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, early_name, taken, too_long})
+                delete_made([m for m in listed() if str(m.get("id")) not in known], {anchor_name, anchor_name.swapcase(), early_name, new_name, taken, too_long})
             except Exception as exc:
                 print(f"    [WARN] numeric-name mode cleanup failed: {exc}")
 
@@ -15055,20 +15145,22 @@ def updated() {}
         # Coverage by portion:
         #   1 create WITH icon -> list read-back asserts name+icon round-trip + modeManager block shape
         #   2 rename (by name) WITH a new icon -> read-back asserts new name landed, old gone, icon changed
-        #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate)
-        #   4 currentMode read-back reflects the activate; restore original active mode
-        #   5 set_mode_manager applies manager + conditions in ONE call (both asserted)
-        #   6 delete WITH confirm -> asserts success + deletedModeId + the mode is gone
+        #   3 resolve target by NUMERIC id (rename, activate) + case-insensitive name (activate); the rename sends no
+        #     icon and must keep the saved one
+        #   4 currentMode/currentModeId read-back reflects the activate; restore the original mode by numeric id
+        #   5 selects no manager and reads it back, then set_mode_manager applies manager + conditions in ONE call
+        #   6 delete WITH confirm -> asserts success + deletedModeId + the mode is gone; the conditions the hub
+        #     keeps for it can be sent back
         # Every server-app write goes through _mode_call: on an "excessive hub load" block it resets
         # the runtime statistics via the watchdog and retries once (the limiter contract the dispatch
         # tests use) -- coverage is unchanged, only a limited call is retried. The hub is sacrificial +
         # watchdog-recoverable; the runner's startup backup satisfies the delete confirm gate.
-        # NOTE: the argument and confirm refusals, the SDK fallback in hub_list_modes, a refused delete
+        # NOTE: the argument and confirm refusals, a failed read in hub_list_modes, a refused delete
         # and a lost reply are proven in ToolModeSpec, not here.
         mode_name = f"{PREFIX}Mode"
         renamed = f"{PREFIX}Mode2"
         renamed2 = f"{PREFIX}Mode3"
-        settable_managers = {"builtIn", "legacy", "app"}
+        settable_managers = {"builtIn", "legacy", "app", "none"}
 
         def _mode_call(name: str, args: dict, label: str) -> Any:
             try:
@@ -15083,9 +15175,14 @@ def updated() {}
 
         before = _mode_call("hub_list_modes", {}, "list modes (before)")
         original_mode = before.get("currentMode") if isinstance(before, dict) else None
+        original_mode_id = str(before.get("currentModeId")) if isinstance(before, dict) and before.get("currentModeId") is not None else None
         original_mgr = (before.get("modeManager") or {}).get("selected") if isinstance(before, dict) else None
+        # A mode that shares its name cannot be activated, so it could not be restored at the end.
+        assert original_mode_id and [m.get("name") for m in before.get("modes") or []].count(original_mode) == 1, \
+            f"the active mode could not be restored after this test: {before}"
         created_id = None
         mode_deleted = False
+        conds = None
         try:
             # PORTION 1 -- create WITH icon, then read it back (name + icon round-trip via /modes/json)
             print("    [MODE PORTION 1] create + icon round-trip read-back")
@@ -15101,12 +15198,12 @@ def updated() {}
             mm = listed.get("modeManager")
             assert isinstance(mm, dict), f"hub_list_modes missing the modeManager block: {sorted(listed.keys())}"
             assert mm.get("selected") in settable_managers, f"modeManager.selected not a valid manager: {mm}"
-            # easyConditions is a best-effort sub-read (libraries/mcp-system-lib.groovy omits the key
-            # if the separate /modes/easyModeManager/json GET throws), so only assert its SHAPE when
-            # present -- don't fail the whole lifecycle on a transient sub-read miss. The exact
-            # key-presence contract is pinned by ToolModeSpec, not this live test.
+            # easyConditions is a best-effort sub-read: a miss of the separate /modes/easyModeManager/json
+            # GET sets easyConditionsUnavailable to the reason instead, so don't fail the lifecycle on a transient miss.
             if "easyConditions" in mm:
                 assert isinstance(mm["easyConditions"], dict), f"easyConditions not an object: {mm}"
+            else:
+                assert mm.get("easyConditionsUnavailable"), f"easyConditions missing without a reason: {mm}"
 
             # PORTION 2 -- rename (by name) WITH a new icon, read back the new name + icon
             print("    [MODE PORTION 2] rename (by name) + icon read-back")
@@ -15122,7 +15219,15 @@ def updated() {}
             print("    [MODE PORTION 3] numeric-id resolution + case-insensitive activate")
             rn2 = _mode_call("hub_manage_mode", {"action": "rename", "mode": created_id, "name": renamed2}, "rename by numeric id")
             assert rn2.get("success") is True, f"rename by numeric id ({created_id}) failed: {rn2}"
-            assert renamed2 in _mode_names(), "rename-by-id did not persist"
+            after = _mode_call("hub_list_modes", {}, "list modes (after rename by id)").get("modes") or []
+            ren = next((m for m in after if m.get("name") == renamed2), None)
+            assert ren, f"rename-by-id did not persist: {after}"
+            assert ren.get("icon") == "fa-sun", f"a rename without an icon erased the saved one: {ren}"
+            rn3 = _mode_call("hub_manage_mode", {"action": "rename", "mode": created_id, "name": renamed2, "icon": ""}, "clear the icon")
+            assert rn3.get("success") is True, f"clearing the icon failed: {rn3}"
+            after = _mode_call("hub_list_modes", {}, "list modes (after clearing the icon)").get("modes") or []
+            ren = next((m for m in after if m.get("name") == renamed2), None)
+            assert ren and not ren.get("icon"), f"icon '' did not clear the saved one: {ren}"
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": created_id}, "activate by numeric id")
             assert act.get("success") is True and act.get("newMode") == renamed2, f"activate by numeric id failed: {act}"
             act = _mode_call("hub_manage_mode", {"action": "activate", "mode": renamed2.lower()}, "activate (case-insensitive)")
@@ -15130,21 +15235,55 @@ def updated() {}
 
             # PORTION 4 -- currentMode read-back reflects the activate; restore the original active mode
             print("    [MODE PORTION 4] currentMode read-back + restore")
-            deadline = time.monotonic() + 5.0
-            while True:
-                cur = _mode_call("hub_list_modes", {}, "list modes (current)").get("currentMode")
-                if cur == renamed2 or time.monotonic() > deadline:
-                    break
-                time.sleep(0.5)
+            cur_list = _mode_call("hub_list_modes", {}, "list modes (current)")
+            cur = cur_list.get("currentMode")
             assert cur == renamed2, f"currentMode did not reflect the activate (got {cur!r}, expected {renamed2!r})"
-            if original_mode:
-                _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode")
+            assert str(cur_list.get("currentModeId")) == created_id, f"currentModeId did not reflect the activate: {cur_list.get('currentModeId')!r}"
+            # restore by numeric id: the result is confirmed against the hub's active mode
+            back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode by id")
+            assert back.get("success") is True and back.get("newMode") == original_mode \
+                and str(back.get("modeId")) == original_mode_id and back.get("previousMode") == renamed2, \
+                f"activate by id did not restore the original mode: {back}"
 
             # PORTION 5 -- set_mode_manager: select manager AND set conditions in a SINGLE call
             print("    [MODE PORTION 5] set_mode_manager select + conditions (one call)")
             target_mgr = original_mgr if original_mgr in settable_managers else "builtIn"
+            conds = (_mode_call("hub_list_modes", {}, "read conditions").get("modeManager") or {}).get("easyConditions")
+            assert isinstance(conds, dict), f"the stored conditions could not be read, so they could not be restored: {conds!r}"
+            # The hub stores a condition it cannot use; the call names it, and not the one next to it, which got its trigger.
+            _mode_call("hub_set_mode_manager", {"manager": "builtIn"}, "select builtIn")
+            try:
+                unusable = _mode_call("hub_set_mode_manager", {"conditions": {**conds, created_id: [
+                    {"triggerType": "timeOfDay", "triggerCondition": None, "description": "BAT", "deviceIds": [], "timeOfDay": when}
+                    for when in ("0300", "03:00")]}}, "a time the hub cannot read")
+            except McpToolError as exc:
+                unusable = str(exc)
+            assert f"{created_id}[1] (timeOfDay)" in str(unusable) and f"{created_id}[0]" not in str(unusable), \
+                f"the condition the hub cannot use was not the one named: {unusable}"
+            off = _mode_call("hub_set_mode_manager", {"manager": "none"}, "select no Mode Manager")
+            assert off.get("success") is True and off.get("manager") == "none", f"selecting none failed: {off}"
+            off_block = _mode_call("hub_list_modes", {}, "read back none").get("modeManager") or {}
+            assert off_block.get("selected") == "none", f"the hub does not show none after selecting it: {off_block}"
+            # Conditions stored now do nothing until builtIn is selected, which sends and checks them again.
+            stored = _mode_call("hub_set_mode_manager", {"conditions": {**conds, created_id: [
+                {"triggerType": "timeOfDay", "triggerCondition": None, "description": "BAT", "deviceIds": [], "timeOfDay": "0300"},
+                {"triggerType": "switch", "triggerCondition": None, "description": "BAT", "deviceIds": [999999999],
+                 "switches": [999999999], "switchEvent": "Turns on"}]}}, "store conditions while no manager runs")
+            assert stored.get("success") is True and "is not selected" in (stored.get("note") or ""), f"storing under none: {stored}"
+            try:
+                resent = _mode_call("hub_set_mode_manager", {"manager": "builtIn"}, "select builtIn with stored conditions")
+            except McpToolError as exc:
+                resent = str(exc)
+            assert f"{created_id}[1] (switch, not on the hub: device 999999999)" in str(resent) and f"{created_id}[0]" not in str(resent), \
+                f"selecting builtIn did not send and check the stored conditions: {resent}"
+            # The hub's own answer; nothing is written.
+            try:
+                refused = _mode_call("hub_set_mode_manager", {"manager": "BAT bogus"}, "refused call")
+            except McpToolError as exc:
+                refused = str(exc)
+            assert "Invalid mode manager" in str(refused), f"hub_set_mode_manager with an unknown manager: {refused}"
             both = _mode_call("hub_set_mode_manager",
-                              {"manager": target_mgr, "conditions": mm.get("easyConditions") or {}},
+                              {"manager": target_mgr, "conditions": {**conds, created_id: []}},
                               "set manager + conditions")
             assert both.get("success") is True, f"combined set_mode_manager failed: {both}"
             assert both.get("manager") == target_mgr, f"manager echo wrong: {both}"
@@ -15156,21 +15295,30 @@ def updated() {}
             assert dl.get("success") is True, f"delete with confirm failed: {dl}"
             assert str(dl.get("deletedModeId")) == created_id, f"deletedModeId mismatch: {dl} (expected {created_id})"
             assert renamed2 not in _mode_names(), "mode still present after a confirmed delete"
-            created_id = None
-            mode_deleted = True  # everything is already back as it was: the finally has nothing to do
+            mode_deleted = True  # the finally has no BAT mode to sweep
+            # The hub keeps a deleted mode's conditions; the block it returns must still be writable whole.
+            kept = (_mode_call("hub_list_modes", {}, "read conditions after delete").get("modeManager") or {}).get("easyConditions")
+            assert isinstance(kept, dict) and created_id in kept, f"the hub no longer keeps a deleted mode's conditions: {kept}"
+            resent = _mode_call("hub_set_mode_manager", {"conditions": kept}, "send the stored conditions back whole")
+            assert resent.get("conditionsUpdated") is True, f"the hub's own conditions block was refused: {resent}"
         finally:
-            # restore the Mode Manager only when the original was a settable option
+            # The manager is restored only when the original was a settable option.
+            restore = {} if conds is None else {"conditions": conds}
             if original_mgr in settable_managers and not mode_deleted:
+                restore["manager"] = original_mgr
+            if restore:
                 try:
-                    _mode_call("hub_set_mode_manager", {"manager": original_mgr}, "restore manager")
+                    _mode_call("hub_set_mode_manager", restore, "restore manager + conditions")
                 except Exception as exc:
-                    print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' failed: {exc}")
-            # restore the original mode (the hub deletes a current mode too, and picks another by itself), then sweep any leftover BAT mode
-            if original_mode and not mode_deleted:
-                try:
-                    _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode}, "restore active mode (finally)")
-                except Exception as exc:
-                    print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {exc}")
+                    print(f"  [WARN] mode cleanup: restore Mode Manager '{original_mgr}' and conditions failed: {exc}")
+            # Restore the original mode, also after the delete: the 0300 condition can have activated the BAT mode, and the
+            # hub deletes a current mode too and picks another by itself. Then sweep any leftover BAT mode.
+            try:
+                back = _mode_call("hub_manage_mode", {"action": "activate", "mode": original_mode_id}, "restore active mode (finally)")
+                if back.get("success") is not True:
+                    print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {back}")
+            except Exception as exc:
+                print(f"  [WARN] mode cleanup: restore mode '{original_mode}' failed: {exc}")
             for nm in (renamed2, renamed, mode_name) if not mode_deleted else ():
                 try:
                     dl = _mode_call("hub_manage_mode", {"action": "delete", "mode": nm, "confirm": True}, f"cleanup delete {nm}")
@@ -18978,6 +19126,17 @@ def updated() {}
             res = self.client.call_tool("hub_create_backup",
                                         {"confirm": True, "mock": True, "args": {"bestPracticeKey": backup_key}})
             assert res.get("success") is True, f"key inside args did not pass the gate: {res}"
+            # 4. The mode and HSM tools take the key of their own section. The unknown command is
+            # refused by the tool itself, so nothing is sent to HSM on any hub.
+            bogus_hsm = {"armCommand": "bogus"}
+            for offered, expected in (({}, "section='hub_admin_write_modes'"),
+                                      ({"bestPracticeKey": self._read_bps_key("hub_admin_write_modes")}, "disarmAll")):
+                try:
+                    self.client.call_tool("hub_set_hsm", {**bogus_hsm, **offered})
+                except McpError as e:
+                    assert expected in str(e), f"hub_set_hsm: expected {expected!r} in: {e}"
+                else:
+                    raise AssertionError("hub_set_hsm accepted an unknown command")
         finally:
             self._set_bps(enableMandatoryBPS=False)
 

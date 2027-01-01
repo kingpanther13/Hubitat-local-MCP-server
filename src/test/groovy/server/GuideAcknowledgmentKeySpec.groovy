@@ -85,17 +85,12 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
             }
         }
 
-        and: 'the radio tools have their own top-level section, held to the same rule'
-        rawBody('hub_admin_write_radios').readLines().findAll { it.startsWith('### ') }.each { heading ->
-            (heading =~ /\bhub_\w+/).collect { it }.findAll { it in writeTools }.each { tool ->
-                if (script._bpsSectionForTool(tool) != 'hub_admin_write_radios') mismatches[tool] = 'hub_admin_write_radios publishes hub_admin_write_radios'
-            }
-        }
-
-        and: 'the device write tools have their own top-level section, held to the same rule'
-        rawBody('hub_admin_write_devices').readLines().findAll { it.startsWith('### ') }.each { heading ->
-            (heading =~ /\bhub_\w+/).collect { it }.findAll { it in writeTools }.each { tool ->
-                if (script._bpsSectionForTool(tool) != 'hub_admin_write_devices') mismatches[tool] = 'hub_admin_write_devices publishes hub_admin_write_devices'
+        and: 'the radio, device and mode/HSM write tools have their own top-level sections, held to the same rule'
+        ['hub_admin_write_radios', 'hub_admin_write_devices', 'hub_admin_write_modes'].each { own ->
+            rawBody(own).readLines().findAll { it.startsWith('### ') }.each { heading ->
+                (heading =~ /\bhub_\w+/).collect { it }.findAll { it in writeTools }.each { tool ->
+                    if (script._bpsSectionForTool(tool) != own) mismatches[tool] = "${own} publishes ${own}".toString()
+                }
             }
         }
 
@@ -115,8 +110,9 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         'hub_delete_variable'  | 'variables'
         'hub_create_connector' | 'variables'
         'hub_delete_connector' | 'variables'
-        'hub_manage_mode'      | 'hub_admin_write_system'
-        'hub_set_mode_manager' | 'hub_admin_write_system'
+        'hub_manage_mode'      | 'hub_admin_write_modes'
+        'hub_set_mode_manager' | 'hub_admin_write_modes'
+        'hub_set_hsm'          | 'hub_admin_write_modes'
         'hub_update_hub_mesh'  | 'hub_admin_write_system'
     }
 
@@ -125,7 +121,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         def noHeading = ['hub_set_rule', 'hub_set_native_app', 'hub_set_app_disabled', 'hub_set_rule_private_boolean',
                          'hub_update_device', 'hub_write_file', 'hub_delete_file', 'hub_delete_device', 'hub_delete_room',
                          'hub_delete_item', 'hub_reboot', 'hub_shutdown', 'hub_delete_custom_rule'] as Set
-        def unmapped = ['hub_set_hsm', 'hub_update_mcp_settings', 'hub_call_gc', 'hub_set_log_level', 'hub_delete_backup'] as Set
+        def unmapped = ['hub_update_mcp_settings', 'hub_call_gc', 'hub_set_log_level', 'hub_delete_backup'] as Set
         def readOnly = script.getReadOnlyToolNames()
         def writes = script.getAllToolDefinitions().collect { it.name as String }.findAll { !readOnly.contains(it) }
         def headed = { String tool, String section ->
@@ -153,7 +149,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         content.endsWith(rawBody(section))
 
         where:
-        section << ['best_practice_reference', 'set_rule_reference', 'hub_admin_write_devices',
+        section << ['best_practice_reference', 'set_rule_reference', 'hub_admin_write_devices', 'hub_admin_write_modes',
                     'builtin_app_tools_crud', 'hub_admin_write_radios', 'rooms', 'performance_diagnostics', 'variables']
     }
 

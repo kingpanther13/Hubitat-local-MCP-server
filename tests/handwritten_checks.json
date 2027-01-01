@@ -423,6 +423,7 @@
   "_requireTrueFalse | !(from[f]?.toString()?.toLowerCase() in [\"true\", \"false\"]": "arg",
   "_validateAccessLimit | !(it in [\"mode\", \"entries\"]": "arg",
   "_validateNetworkArgs | (!(mode in [\"dhcp\", \"static\"]": "arg",
+  "toolSetHsm | cmd in [\"armAway\", \"armHome\", \"armNight\"]": "arg",
   "toolGetHubMesh | (!(k in [\"hubMeshToken\", \"privateDevices\", \"localHubVariables\"]": "arg",
   "toolSetSystemSettings | !(args.dateFormat?.toString() in [\"MDY\", \"DMY\", \"YMD\"]": "arg",
   "toolSetSystemSettings | !(args.temperatureScale?.toString() in [\"F\", \"C\"]": "arg",

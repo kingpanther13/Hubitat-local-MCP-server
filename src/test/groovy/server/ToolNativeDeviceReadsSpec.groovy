@@ -384,8 +384,8 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
         if (feed != null) hubGet.register('/activity/events') { params -> JsonOutput.toJson([events: feed, more: false]) }
     }
 
-    def 'command events name the producing app from the activity feed'() {
-        given:
+    def 'command events, which the feed leaves out, name the producing app from the event page'() {
+        given: 'live: the feed has the switch event and not the command'
         fixture('selected')
         registerEvents([
             [id: 2, name: 'switch', value: 'on', unit: null, descriptionText: 'Lamp was turned on', source: 'DEVICE', type: 'digital',
@@ -394,7 +394,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
             [id: 1, name: 'command-on', value: null, unit: null, descriptionText: 'Command called: on()', source: 'DEVICE', type: 'command',
              date: '2026-09-23T07:20:37.300-0400', producedBy: BUTTON_RULE_LINK, triggered: '', isStateChange: false,
              physical: false, digital: false, deviceId: 10]
-        ], [feedRow(2, 'switch', RULE), feedRow(1, 'command-on', RULE)])
+        ], [feedRow(2, 'switch', RULE)])
 
         when:
         def recent = script.toolGetDeviceEvents('10', 10)
@@ -514,7 +514,7 @@ class ToolNativeDeviceReadsSpec extends ToolSpecBase {
     }
 
     def 'an event the feed leaves out takes its causes from the event page'() {
-        given: 'live: the feed left out hub variable events with long values that the event page listed'
+        given: 'live: the feed left out command events and hub variable events with long values that the event page listed'
         fixture('selected')
         registerEvents([[id: 9, name: 'variable', value: 'x' * 954, descriptionText: 'set', date: '2026-09-23T07:00:00.000-0400',
                          producedBy: "<a href='/device/edit/10' target='_blank' class='text-base'>Lamp</a>", triggered: BUTTON_TRIGGERED]])

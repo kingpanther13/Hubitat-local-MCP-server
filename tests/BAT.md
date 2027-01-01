@@ -221,7 +221,7 @@ These tools appear directly on `tools/list` in both v0.7.7 (all 74 tools) and v0
 
 ```json
 {
-  "test_prompt": "What's the current Home Security Monitor status? Just tell me the arm state, don't change it."
+  "test_prompt": "What's the current Hubitat Safety Monitor status? Just tell me the arm state, don't change it."
 }
 ```
 

@@ -820,7 +820,7 @@ def toolCreateHubBackup(args) {
             success: false,
             error: "Backup failed: ${e.message}",
             note: "The backup could not be created. Do NOT proceed with any Write master operations. " +
-                  "Check Hub Security credentials if Hub Security is enabled, or try creating a backup manually from the Hubitat web UI."
+                  "Retry, or create a backup from the Hubitat web UI."
         ]
     }
 }
