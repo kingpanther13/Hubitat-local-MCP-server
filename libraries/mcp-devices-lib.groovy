@@ -807,7 +807,7 @@ private Map _mapBypassEventRow(evt, Map feed) {
         try { atMs = Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", evt.date?.toString()).time } catch (Exception ignored) { }
         Map cause = evt.id != null ? _activityFeedEvent(feed, evt.id.toString(), atMs) : null
         if (cause == null) {
-            // The feed leaves some events out (a long hub variable value, for one); the event page's own links still name the causes.
+            // The feed leaves out every command-... event and some others (a long hub variable value, for one); the event page's own links still name the causes.
             def p = _parseEventProducer(evt.producedBy)
             def t = _parseEventTriggered(evt.triggered)
             if (p) row.producedBy = p
