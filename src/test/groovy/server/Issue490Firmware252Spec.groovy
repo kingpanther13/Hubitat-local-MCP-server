@@ -24,6 +24,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     // intercepts them, so record them through the shared mock seam instead.
     @Shared List asyncPaths = []
     @Shared Closure httpPostHook = null
+    @Shared Closure asyncHook = null
     @Shared Closure exceptionLineHook = null
     @Shared Closure httpGetHook = null
     @Shared Closure stackTraceHook = null
@@ -31,7 +32,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def setupSpec() {
         appExecutor.getLocation() >> sharedLocation
         appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
-        appExecutor.asynchttpGet(*_) >> { args -> asyncPaths << args[1]?.path }
+        appExecutor.asynchttpGet(*_) >> { args -> asyncPaths << args[1]?.path; asyncHook?.call(args) }
         appExecutor.httpPost(*_) >> { args -> httpPostHook?.call(args[0], args[1]) }
         appExecutor.getExceptionMessageWithLine(_) >> { args -> exceptionLineHook?.call(args[0]) }
         appExecutor.getStackTrace(_) >> { args -> stackTraceHook?.call(args[0]) }
@@ -41,6 +42,8 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def setup() {
         asyncPaths.clear()
         httpPostHook = null
+        asyncHook = null
+        script.getClass().BACKUP_REFUSED_AT = null   // class-level, and the harness clock repeats across tests
         exceptionLineHook = null
         stackTraceHook = null
         // A ranged size probe answers with a small total, so the fetch-path specs reach their fetch stub.
@@ -1305,6 +1308,67 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         label                                 | background | reads
         'waited for in a worker'              | true       | 25
         'unknown to a 2025-11-25 client'      | false      | 20
+    }
+
+    // Captured on a C-7 with too little free disk space: HTTP 500 and this alert.
+    private static final String DISK_ALERT = '{"alertItems":[{"key":"FULL_LOCAL_BACKUP_FAILED","message":"At least 1170722503 bytes of free disk space are required to start a full local backup. Available: 1150869504 bytes."}]}'
+
+    def "a full backup the hub refuses returns the hub's own reason"() {
+        given:
+        backupStubs()
+        hubGet.register('/hub2/localBackups') { p -> '[]' }
+        hubGet.register('/hub/alertsJson') { p -> DISK_ALERT }
+        asyncHook = { args -> script.invokeMethod(args[0] as String, [[status: 500], args[2]] as Object[]) }
+
+        when:
+        def r = script.toolCreateHubBackup([full: true, confirm: true])
+
+        then:
+        r.success == false
+        r.full == true
+        r.scheduleUpdated == false
+        !r.containsKey('outcome')
+        r.error == 'The hub refused the full backup: At least 1170722503 bytes of free disk space are required to start a full local backup. Available: 1150869504 bytes.'
+        r.note.startsWith('No full backup was made')
+        stateMap.lastBackupTimestamp == null
+        hubGet.calls.count { it.path == '/hub/backup/statusJson' } == 1
+    }
+
+    @spock.lang.Unroll
+    def "a full backup stays unknown when #label"() {
+        given: 'an alert list, and the hub answering this request or an earlier one'
+        backupStubs()
+        hubGet.register('/hub2/localBackups') { p -> '[]' }
+        hubGet.register('/hub/alertsJson') { p -> alerts }
+        asyncHook = { args -> script.backupResponseSink([status: status], earlier ? [at: (args[2].at as Long) - 1000L] : args[2]) }
+
+        when:
+        def r = script.toolCreateHubBackup([full: true, confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == 'unknown'
+        !r.error.contains('refused')
+
+        where:
+        label                                                 | status | earlier | alerts
+        'the alert is left over and the hub accepted this one' | 200    | false   | DISK_ALERT
+        'an earlier request was the one refused'              | 500    | true    | DISK_ALERT
+        'the request timed out'                               | 408    | false   | DISK_ALERT
+        'the hub refused it without giving a reason'          | 500    | false   | '{"alertItems":[]}'
+        'the hub refused it and the alerts cannot be read'    | 500    | false   | '<html>login</html>'
+        'another alert is showing'                            | 500    | false   | '{"alertItems":[{"key":"HUB_LOW_MEMORY","message":"Low memory"}]}'
+    }
+
+    def "a finished backup wins over a server error on its download"() {
+        given:
+        backupStubs()
+        hubGet.register('/hub2/localBackups') { p -> asyncPaths ? '[{"name":"full_new.tar.gz","fullBackup":true,"createTimeOrig":"2026-10-08T07:00:00+0000"}]' : '[]' }
+        hubGet.register('/hub/alertsJson') { p -> DISK_ALERT }
+        asyncHook = { args -> script.backupResponseSink([status: 500], args[2]) }
+
+        expect:
+        script.toolCreateHubBackup([full: true, confirm: true]).success == true
     }
 
     def "a full backup request that cannot be sent keeps the settings result"() {

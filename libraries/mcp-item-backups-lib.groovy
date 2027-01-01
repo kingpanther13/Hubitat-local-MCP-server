@@ -1,5 +1,8 @@
 library(name: "McpItemBackupsLib", namespace: "mcp", author: "kingpanther13", description: "Backup tool implementations for the MCP Rule Server: source-code backups (hub_list_backups/hub_get_backup/hub_restore_backup) AND whole-hub database backups (hub_create_backup/hub_delete_backup + the hub-DB scope of list/restore) -- issue #259 item #1. #include'd by the main app; gateway entries and dispatch cases stay in the app; tool definitions, implementations, domain helpers, and per-tool metadata live here.")
 
+// Start time of the last backup request the hub answered with a 5xx.
+@groovy.transform.Field static volatile Long BACKUP_REFUSED_AT = null
+
 def toolListItemBackups(args = null) {
     args = args ?: [:]
     // `scope` selects source backups, whole-hub database backups (issue #259 item #1) or both.
@@ -872,13 +875,14 @@ private Map _createCloudBackup() {
 // the archive body is never read into this app; the new entry in the hub's backup list confirms it.
 def backupResponseSink(response, data) {
     // The async /hub/backupDB response is the one place a rejected backup request surfaces. It
-    // arrives AFTER toolCreateHubBackup returns (so it can't gate that call -- the confirmation poll,
-    // a finished new entry in the hub's backup list, does), but a non-2xx must NOT be swallowed at debug:
-    // log it loudly so a rejected backup leaves a trace instead of silently looking fine.
+    // can arrive after toolCreateHubBackup returns, so a finished new entry in the hub's backup list
+    // confirms a backup, never this. A non-2xx is logged loudly, and a 5xx marks its request refused
+    // for _awaitLocalBackup.
     try {
         def st = response?.status
         if (st != null && !(st >= 200 && st < 300)) {
             mcpLog("warn", "hub-admin", "Hub backup async request returned non-2xx status=${st}; the backup may have been rejected -- verify before relying on it")
+            if (st >= 500 && data?.at != null) BACKUP_REFUSED_AT = data.at as Long
         } else {
             mcpLog("debug", "hub-admin", "backup async response status=${st}")
         }
@@ -1118,7 +1122,7 @@ private Map _awaitLocalBackup(String kind, Map request) {
         Long pre = _latestLocalHubBackupEpoch(kind)
         long t0 = now()
         def cookie = getHubSecurityCookie()
-        asynchttpGet("backupResponseSink", [uri: hubBaseUri()] + request + (cookie ? [headers: [Cookie: cookie]] : [:]))
+        asynchttpGet("backupResponseSink", [uri: hubBaseUri()] + request + (cookie ? [headers: [Cookie: cookie]] : [:]), [at: t0])
         // A background worker has no request waiting on it, only its 3-minute lease. Slow reads count
         // against the limit too.
         long waitMs = mrtrWorkerSliceStartedAt != null ? 150000L : 57000L
@@ -1132,6 +1136,10 @@ private Map _awaitLocalBackup(String kind, Map request) {
             // Without a pre-trigger read, only an entry stamped since just before the trigger counts.
             Long newest = _latestLocalHubBackupEpoch(kind)
             if (status instanceof Map && !writing && newest != null && newest > (pre != null ? pre : t0 - 60000L)) return [confirmed: true]
+            // The alert outlives the failure it reports, so it counts only once the hub refused this request.
+            def refusal = kind == "full" && BACKUP_REFUSED_AT == t0 ?
+                _hubAlertsJson()?.alertItems?.find { it instanceof Map && it.key == "FULL_LOCAL_BACKUP_FAILED" }?.message : null
+            if (refusal) return [confirmed: false, refusal: stripAppConfigHtml(refusal)]
             if (now() - t0 >= waitMs) break
         }
         return [confirmed: false, unreadable: !(status instanceof Map), seconds: waitMs.intdiv(1000L)]
@@ -1144,6 +1152,10 @@ private Map _awaitLocalBackup(String kind, Map request) {
 private Map _createFullLocalBackup(Map settingsDone) {
     def waited = _awaitLocalBackup("full", [path: "/hub2/createFullLocalBackup", timeout: 600])
     def out = [full: true] + settingsDone
+    if (waited.refusal) {
+        return out + [success: false, confirmed: false, error: "The hub refused the full backup: ${waited.refusal}".toString(),
+                note: "No full backup was made and the 24h destructive-confirm gate was not stamped. If the hub is short of disk space, delete File Manager files you no longer need, then retry. hub_list_files' freeSpace is File Manager's own allowance, not the disk space the hub means here."]
+    }
     if (!waited.confirmed) {
         mcpLog("warn", "hub-admin", "Full backup triggered but completion was NOT confirmed within ${waited.seconds}s${waited.unreadable ? ' (statusJson was unreadable)' : ''}; destructive-confirm gate left unsatisfied")
         return out + [success: false, confirmed: false, outcome: "unknown",
