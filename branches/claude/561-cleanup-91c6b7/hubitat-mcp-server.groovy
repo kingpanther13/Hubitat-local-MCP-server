@@ -5291,7 +5291,7 @@ private String _bugReportScrubSecrets(String text) {
             boolean cookies = ends && ending.group(2) != null
             boolean header = cookies || (ends && ending.group(1) != null)
             boolean codes = ends && !header
-            boolean password = name =~ /(?i)pass|pwd|psw|pw\z|(?:wi-?fi|wpa|wep|preshared|network)[._ -]?keys?\z/
+            boolean password = name =~ /(?i)pass|pwd|psw|pw\z|(?:wi[._ -]?fi|wpa|wep|preshared|network)[._ -]?keys?\z/
             if (!header && matchAt(flag, from)) return null
             def span = quoted(from, json)
             if (span != null) return span
