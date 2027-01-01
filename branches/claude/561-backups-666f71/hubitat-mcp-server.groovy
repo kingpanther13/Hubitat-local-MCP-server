@@ -3161,6 +3161,7 @@ def _toolDisplayMeta_partFiles() {
         hub_delete_file: [title: "Delete File", summary: "Delete a File Manager file (takes a backup copy first when possible)."]
     ]
 }
+@groovy.transform.Field static volatile Long BACKUP_REFUSED_AT = null
 def toolListItemBackups(args = null) {
     args = args ?: [:]
     def scope = (args.scope ?: "source").toString()
@@ -3774,6 +3775,7 @@ def toolCreateHubBackup(args) {
             return out
         }
         def settingsDone = [scheduleUpdated: scheduleUpdated] + (networkResult ? [networkBackup: networkResult.networkBackup] : [:])
+        boolean settingsSaved = scheduleUpdated || networkResult?.settingsSaved == true
         if (args.mock == true) {
             def backupTime = (args.mockEpoch != null) ? (args.mockEpoch as Long) : now()
             state.lastBackupTimestamp = backupTime
@@ -3789,7 +3791,7 @@ def toolCreateHubBackup(args) {
         }
         mcpLog("info", "hub-admin", "Creating hub backup (async trigger; the backup file is never downloaded through this app)...")
         try {
-            if (args.full == true) return _createFullLocalBackup(settingsDone)
+            if (args.full == true) return _createFullLocalBackup(settingsDone, settingsSaved)
             def waited = _awaitLocalBackup("database", [path: "/hub/backupDB", query: [fileName: "latest"], timeout: 300])
             boolean statusUnreadable = waited.unreadable == true
             if (!waited.confirmed) {
@@ -3819,7 +3821,7 @@ def toolCreateHubBackup(args) {
             ]
         } catch (Exception e) {
             mcpLogError("hub-admin", "Hub backup FAILED", e)
-            return settingsDone + [
+            return settingsDone + (settingsSaved ? [partial: true] : [:]) + [
                 success: false,
                 error: "Backup failed: ${e.message}",
                 note: "The backup could not be created. Do not run destructive tools until a backup exists. " +
@@ -3887,7 +3889,8 @@ def backupResponseSink(response, data) {
     try {
         def st = response?.status
         if (st != null && !(st >= 200 && st < 300)) {
-            mcpLog("warn", "hub-admin", "Hub backup async request returned non-2xx status=${st}; the backup may have been rejected -- verify before relying on it")
+            mcpLog("error", "hub-admin", "Hub backup async request returned non-2xx status=${st}; the backup may have been rejected -- verify before relying on it")
+            if (st >= 500 && data?.at != null) BACKUP_REFUSED_AT = data.at as Long
         } else {
             mcpLog("debug", "hub-admin", "backup async response status=${st}")
         }
@@ -4084,7 +4087,7 @@ private Map _awaitLocalBackup(String kind, Map request) {
         Long pre = _latestLocalHubBackupEpoch(kind)
         long t0 = now()
         def cookie = getHubSecurityCookie()
-        asynchttpGet("backupResponseSink", [uri: hubBaseUri()] + request + (cookie ? [headers: [Cookie: cookie]] : [:]))
+        asynchttpGet("backupResponseSink", [uri: hubBaseUri()] + request + (cookie ? [headers: [Cookie: cookie]] : [:]), [at: t0])
         long waitMs = mrtrWorkerSliceStartedAt != null ? 150000L : 57000L
         def status = null
         for (int i = 0; i <= waitMs.intdiv(3000L); i++) {
@@ -4095,14 +4098,21 @@ private Map _awaitLocalBackup(String kind, Map request) {
                 (kind == "full" ? status.fullLocalBackupInProgress == true : status.backupInProgress == true && status.cloudBackupInProgress != true)
             Long newest = _latestLocalHubBackupEpoch(kind)
             if (status instanceof Map && !writing && newest != null && newest > (pre != null ? pre : t0 - 60000L)) return [confirmed: true]
+            def refusal = kind == "full" && BACKUP_REFUSED_AT == t0 ?
+                _hubAlertsJson()?.alertItems?.find { it instanceof Map && it.key == "FULL_LOCAL_BACKUP_FAILED" }?.message : null
+            if (refusal) return [confirmed: false, refusal: stripAppConfigHtml(refusal)]
             if (now() - t0 >= waitMs) break
         }
         return [confirmed: false, unreadable: !(status instanceof Map), seconds: waitMs.intdiv(1000L)]
     }.call(null) as Map
 }
-private Map _createFullLocalBackup(Map settingsDone) {
+private Map _createFullLocalBackup(Map settingsDone, boolean settingsSaved) {
     def waited = _awaitLocalBackup("full", [path: "/hub2/createFullLocalBackup", timeout: 600])
     def out = [full: true] + settingsDone
+    if (waited.refusal) {
+        return out + (settingsSaved ? [partial: true] : [:]) + [success: false, confirmed: false, error: "The hub refused the full backup: ${waited.refusal}".toString(),
+                note: "No full backup was made and the 24h destructive-confirm gate was not stamped. If the hub is short of disk space, delete File Manager files you no longer need, then retry. hub_list_files' freeSpaceBytes is File Manager's own allowance, not the disk space the hub means here."]
+    }
     if (!waited.confirmed) {
         mcpLog("warn", "hub-admin", "Full backup triggered but completion was NOT confirmed within ${waited.seconds}s${waited.unreadable ? ' (statusJson was unreadable)' : ''}; destructive-confirm gate left unsatisfied")
         return out + [success: false, confirmed: false, outcome: "unknown",
@@ -4330,6 +4340,10 @@ private Map _restoreLocalFullBackup(String fileName, Map opts) {
         got = hubInternalBytes("GET", "/hub2/downloadLocalBackup", [fileName: fileName])
     } catch (Exception e) {
         return [success: false, type: "hub-full", location: "hub_local", error: "Could not read the full backup '${fileName}': ${e.message}", note: "Nothing was restored."]
+    }
+    if (got.oversize) {
+        return [success: false, type: "hub-full", location: "hub_local", error: "The full backup was not read: ${got.error}.",
+                note: "Restore a large full backup from Settings > Backup and Restore in the Hubitat web UI (it accepts up to 150 MB). Nothing was restored."]
     }
     byte[] bytes = got.bytes
     if (!bytes || bytes.length == 0) {
@@ -39177,7 +39191,7 @@ Also sets the hub's automatic-backup schedule. Pass a `schedule` object {hour 0-
 A local backup, database or full, is waited for up to 150 seconds (57 for a 2025-11-25 client); after that the call returns `outcome: "unknown"` and the backup may still finish.
 
 - **`cloud=true`** runs "Back up to the cloud now" (the cloud backup subscription): the hub makes a backup and uploads it, and answers when the upload ends. Send it alone, with confirm=true (other options only as an explicit false). A hub whose schedule block says `hasCloudBackupEntitlements:false` is refused before anything is sent. A completed backup returns `success:true` with `parts` (database, zigbee, zwave, fileManager, upload: which parts the hub reports done); `degraded:true` with a `warning` means the hub finished with a problem it reported. A failed one returns the same `parts`. This call does not update this app's own 24h backup record. The upload can take several minutes. If the call's answer is lost, or it returns `outcome: "unknown"` (the hub never answered, or answered with a server error (HTTP 5xx) or something unreadable), check hub_list_backups(scope='hub_cloud') for the new entry before retrying.
-- **`full=true`** creates a full local backup (Full Local Backup subscription): a `.tar.gz` with the database, File Manager files up to 100 MiB, and the Zigbee and Z-Wave data of radios that are on. It succeeds once the hub has finished writing a new `fullBackup:true` entry in the local list, and stamps the 24h gate like a database backup. The hub keeps only the newest full backup made this way: a new one replaces the last (scheduled ones stay). A hub without the feature (`hasFullLocalBackup:false` in the schedule block) is refused before anything is sent. The hub lists the archive before it is complete, so after an `outcome: "unknown"` rely on the new entry only once its `size` stops changing (a hub refusal is logged in the MCP log). `mock=true` with `full=true` stamps the gate without any backup, like a database mock.
+- **`full=true`** creates a full local backup (Full Local Backup subscription): a `.tar.gz` with the database, File Manager files up to 100 MiB, and the Zigbee and Z-Wave data of radios that are on. It succeeds once the hub has finished writing a new `fullBackup:true` entry in the local list, and stamps the 24h gate like a database backup. The hub keeps only the newest full backup made this way: a new one replaces the last (scheduled ones stay). A hub without the feature (`hasFullLocalBackup:false` in the schedule block) is refused before anything is sent. When the hub refuses the backup itself, for example for lack of disk space, `error` is its own reason and no backup was made. The hub lists the archive before it is complete, so after an `outcome: "unknown"` rely on the new entry only once its `size` stops changing. `mock=true` with `full=true` stamps the gate without any backup, like a database mock.
 - **`networkBackup={enabled, networkPath, username, password}`** sets the network-share (SMB) copy the hub makes of each full backup. Omitted fields keep their value, the password included; the password is never returned. A share save the hub does not confirm returns `outcome: "unknown"`, like a schedule save. `enabled=true` with no share path (given or stored) is refused before anything, the schedule included, is changed. **`testNetworkBackup=true`** tests the share connection (after applying `networkBackup` when both are given). With `scheduleOnly=true` the call changes these settings without creating a backup.
 - **`cloudDownload={path, cloudBackupPassword?, part?}`** (`path` from hub_list_backups(scope='hub_cloud'), the password only if the backup has one) copies a cloud backup into File Manager without creating a backup: `part='database'` (default) is the `.lzf` database, `part='files'` the File Manager archive. Send it alone, with confirm=true (it writes a file). The copy lands at `http://<HUB_IP>/local/cloud-backup-<part>-<time>.lzf` (`.tar.gz` for files); a reply that is not a backup (an error page or message) is refused, not saved. The copy is held in memory, so a part estimated at over 16 MB is refused before the download, as is a backup the cloud list gives no size for. The list gives only the total `size`, so the estimate is that total; for the `database` of this hub's own backup it is the largest local database backup when that is smaller. A hub with no local database backup listed can make one with hub_create_backup and retry.
 
@@ -39198,7 +39212,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 ### hub_restore_backup
 
 - `scope=source` (default) -- restore an app/driver/library/rule by `backupKey` (for deleted code use hub_create_*; deleted rules DO recreate).
-- App/driver/library source restores save over the version read with the undo capture; if the item changed in between, the hub refuses the save and nothing is restored. They report `undoAvailable=true` only after verifying the pre-restore file. Use the returned `preRestoreBackup` handle to undo. A save the hub does not confirm returns `outcomeUnknown: true` with that handle: check the live source before retrying. A failed required pre-restore capture aborts before saving the source. Only a retry whose live source already matches the target backup may succeed without verified undo, with `undoAvailable=false` and a warning; do not rely on an older undo record for that restore.
+- App/driver/library source restores save over the version read with the undo capture; if the item changed in between, the hub refuses the save and nothing is restored. They report `undoAvailable=true` only after verifying the pre-restore file. Use the returned `preRestoreBackup` handle to undo. A save the hub does not confirm returns `outcomeUnknown: true`, with that handle only when an undo copy exists: check the live source before retrying. A failed required pre-restore capture aborts before saving the source. Only a retry whose live source already matches the target backup may succeed without verified undo, with `undoAvailable=false` and a warning; do not rely on an older undo record for that restore.
 - Native rule restore requires confirmed absence from the app inventory before recreating an unreadable rule. If the config read fails and absence cannot be confirmed, inspect the rule/inventory and retry when readable.
 - Native rule snapshots made before hub_set_rule edits contain the complete native state and typed settings. Restoring one to its existing rule keeps the rule ID and rebuilds deleted rows, expressions and variables, then runs the native lifecycle and verifies the recovered configuration. The restore first saves an undo snapshot; capture or validation failure stops before changing the rule.
 - To restore an edited copy, read the backup with hub_get_backup (or hub_read_file for its full JSON), save a separate unindexed File Manager JSON file with hub_write_file, then pass `sourceFile` instead of `backupKey`. This accepts complete `native-rule-edit-v1` snapshots for their existing original rule; `preserveRuleId` must be true or omitted. Already indexed files require their `backupKey`. The copy is read without changing or indexing it. No device substitution is performed: the caller edits the nativeExport payload and keeps its device references, typed settings and compiled configuration consistent. Target identity, referenced devices, structure and recovered state still undergo native verification. A missing device refuses restoration before mutation; inspect the saved configuration and fix the copy or edit the existing rule.
