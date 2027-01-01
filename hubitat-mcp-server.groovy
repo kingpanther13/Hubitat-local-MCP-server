@@ -4,7 +4,7 @@
  * A native MCP (Model Context Protocol) server that runs directly on Hubitat
  * and lets AI assistants control devices and create automations.
  *
- * Version: 6.2.9 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
+ * Version: 6.2.10 - Enriched list_devices summary + server-side filter (disabled, enabled, stale:N)
  *
  * Installation:
  * 1. Go to Hubitat > Apps Code > New App
@@ -341,7 +341,7 @@ def mainPage() {
                   description: "Exposes self-administration tools for MCP-managed configuration and lifecycle changes.",
                   defaultValue: false, submitOnChange: true
             if (settings.enableDeveloperMode) {
-                paragraph "<b style='color: red;'>⚠ WARNING: Developer Mode allows the AI assistant to modify which tools it can access (via toggle changes), what device scope it has, how verbose its logging is, and other operational settings. Only enable if you understand and trust the agent's authorization model. Every write is logged at WARN level for audit.</b>"
+                paragraph "<b style='color: red;'>⚠ WARNING: Developer Mode allows the AI assistant to modify which tools it can access (via toggle changes), what device scope it has, how verbose its logging is, and other operational settings. Only enable if you understand and trust the agent's authorization model. Every change it makes is logged at WARN for audit, whatever the MCP log level.</b>"
             }
         }
 
@@ -693,7 +693,8 @@ private boolean _targetsThisApp(Map args) {
 }
 
 // Client-token lifecycle shared by the token page buttons and hub_update_mcp_settings(clientToken).
-// Each returns [success: true, ...] or [success: false, error: <text for the page or the caller>].
+// Each returns [success: true, ...] or [success: false, error: <text for the page or the caller>],
+// the error ending with what the hub said when its call threw.
 Map _createClientToken(String rawLabel) {
     String label = rawLabel?.trim()
     if (!label || label.length() > 40 || label.contains(",") || _clientTokens().values().any { it?.label == label }) {
@@ -701,13 +702,15 @@ Map _createClientToken(String rawLabel) {
         return [success: false, error: "No token created: the client name must be 1-40 characters, contain no comma, and not already be used${named}."]
     }
     String token = null
+    String hubSaid = ""
     try {
         token = createAnotherAccessToken()?.toString()
     } catch (Exception e) {
+        hubSaid = _hubSaid(e)
         mcpLogError("server", "createAnotherAccessToken failed for client '${label}'", e)
     }
     if (!token || !_liveAccessTokens().contains(token)) {
-        return [success: false, error: "No token created for '${label}': the hub did not issue one (per-client tokens need firmware 2.5.2 or later)."]
+        return [success: false, error: "No token created for '${label}': the hub did not issue one. Nothing changed; try again.${hubSaid}".toString()]
     }
     int next = (state.nextClientTokenId instanceof Number) ? (state.nextClientTokenId as int) : 1
     String id = next.toString()
@@ -726,14 +729,16 @@ Map _revokeClientToken(String id) {
     // Fail closed: the client stays listed (and revocable) unless the token is gone from the hub's
     // token list, so a failed revoke never hides a token that still works.
     boolean revoked = false
+    String hubSaid = ""
     try {
         revokeSpecificAccessToken(client.token)
         _compactAccessTokenList()
         revoked = !_liveAccessTokens().contains(client.token)
     } catch (Exception e) {
+        hubSaid = _hubSaid(e)
         mcpLogError("server", "revokeSpecificAccessToken failed for client '${client.label}'", e)
     }
-    if (!revoked) return [success: false, error: "'${client.label}' was not revoked: its token is still in the hub's token list. Try Revoke again."]
+    if (!revoked) return [success: false, error: "'${client.label}' was not revoked: its token is still in the hub's token list. Try Revoke again.${hubSaid}".toString()]
     _retireAccessToken(client.token)
     _saveClientToken(id, null)
     _nfForgetCaller(id)
@@ -750,13 +755,15 @@ Map _rotateClientToken(String id) {
     // resetSpecificAccessToken returns nothing; the new token is the one the list gained.
     def before = _liveAccessTokens() as Set
     String fresh = null
+    String hubSaid = ""
     try {
         resetSpecificAccessToken(client.token)
         fresh = _liveAccessTokens().find { !before.contains(it) }
     } catch (Exception e) {
+        hubSaid = _hubSaid(e)
         mcpLogError("server", "resetSpecificAccessToken failed for client '${client.label}'", e)
     }
-    if (!fresh) return [success: false, error: "'${client.label}' was not rotated: the hub did not issue a new token. Its current URL still works."]
+    if (!fresh) return [success: false, error: "'${client.label}' was not rotated: the hub did not issue a new token. Its current URL still works.${hubSaid}".toString()]
     _retireAccessToken(client.token)
     _saveClientToken(id, [label: client.label, token: fresh])
     mcpLog("warn", "server", "MCP client token rotated for '${client.label}'; that client must re-copy its URL")
@@ -771,19 +778,23 @@ List<String> _untrackedAccessTokens() {
 
 Map _revokeUntrackedAccessTokens() {
     def untracked = _untrackedAccessTokens()
+    String hubSaid = ""
     untracked.each { token ->
         try {
             revokeSpecificAccessToken(token)
             _compactAccessTokenList()
             _retireAccessToken(token)
         } catch (Exception e) {
+            hubSaid = _hubSaid(e)
             mcpLogError("server", "revokeSpecificAccessToken failed for an untracked token", e)
         }
     }
     def left = _untrackedAccessTokens()
     if (untracked) mcpLog("warn", "server", "Revoked ${untracked.size() - left.size()} untracked access token(s)")
-    return left ? [success: false, error: "${left.size()} untracked token(s) are still in the hub's token list. Try again."] : [success: true, revoked: untracked.size()]
+    return left ? [success: false, error: "${left.size()} untracked token(s) are still in the hub's token list. Try again.${hubSaid}".toString()] : [success: true, revoked: untracked.size()]
 }
+
+private String _hubSaid(Exception e) { " The hub said: ${e.message ?: e.toString()}".toString() }
 
 // One client's access as stored, for hub_update_mcp_settings(clientToken).
 Map _clientAccessView(String id) {
@@ -1140,10 +1151,20 @@ def _advancedPage(Map choices, Map overrideOptions) {
             def dt = (settings.disabled_tools ?: []).size()
             def dg = (settings.disabled_gateways ?: []).size()
             paragraph "Currently disabling <b>${dt}</b> tool(s) and <b>${dg}</b> gateway(s)."
+            def stale = _staleOverrideNames(overrideOptions)
+            if (stale) {
+                paragraph "<b>No longer a tool or gateway, so nothing is turned off by:</b> ${stale.join(', ')}. It was renamed or removed: turn off its new name above, if it has one, and remove the old one."
+            }
             input "resetOverridesBtn", "button", title: "Reset all overrides"
             href name: "backToMainFromAdvanced", page: "mainPage", title: "Back"
         }
     }
+}
+
+// A renamed tool keeps no alias, so a saved name that matches nothing no longer turns anything off.
+List _staleOverrideNames(Map overrideOptions = buildOverrideOptions()) {
+    ([settings.disabled_tools, settings.disabled_gateways].flatten().findAll { it }*.toString()) -
+        (overrideOptions.tools.keySet() + overrideOptions.gateways.keySet())
 }
 
 // Builds the value->label option maps for the Advanced per-tool overrides
@@ -3153,7 +3174,7 @@ def handleToolsCall(msg) {
                 _mrtrMarkRejoined(completion.result, rejoined), completion.isError == true)
         } catch (IllegalArgumentException e) {
             if (rec instanceof Map && claim?.outcome == "claimed") {
-                _mrtrAbandon(stateId, rec, claim, "validation_error")
+                _mrtrAbandon(stateId, rec, claim, e.message)
             }
             mcpLog("error", "server", "Validation error in ${reactiveToolName}: ${e.message}", null,
                 [details: _toolLogDetails(reactiveToolName, toolName, args, [error: e.message])])
@@ -3271,8 +3292,25 @@ private Map _mrtrFailureWithLedger(Map rec, leafTool, String error, boolean refu
     return failure
 }
 
+// Whether committed slices may have changed the hub: a ledger of items needs one that succeeded or may
+// have landed, since a slice whose items all failed still checkpoints; a tool without one counts each committed slice.
+private boolean _mrtrAppliedSome(rec) {
+    if (!(rec instanceof Map) || rec.read == true || ((rec.rounds ?: 0) as Integer) < 1) return false
+    Map agg = rec.aggregate instanceof Map ? rec.aggregate as Map : [:]
+    // Only these kinds keep an item list. Any other committed write slice may have changed the hub
+    // (a clone's commit step can land before its reply), so it counts as partial.
+    String k = agg.kind?.toString()
+    String field = (k == "call_rule" || k == "device_commands") ? "results" : k == "driver_installs" ? "installs" : k == "driver_updates" ? "updates" : null
+    if (field == null) return true
+    // A failed item whose request may have reached the hub counts: a lost reply, or a rule run not marked undispatched.
+    return agg[field] instanceof List && (agg[field] as List).any { it instanceof Map &&
+        (it.success == true || it.outcomeUnknown == true || (k == "call_rule" && it.dispatched != false)) }
+}
+
 // refused: the slice was turned away before it ran, so its stored tail is exactly what never ran.
 private void _mrtrAttachLedger(Map failure, Map rec, boolean refused = false) {
+    // Committed earlier slices stay applied, so the failure is partial.
+    if (_mrtrAppliedSome(rec)) failure.partial = true
     if (rec?.checkpoint instanceof Map && rec.checkpoint.phase == "stage_disable") {
         _appClonerAttachStaging(failure, rec.checkpoint as Map)
         return
@@ -3456,7 +3494,7 @@ private Map _writeOutcome(result) {
     try {
         if (!(result instanceof Map)) return [outcome: "completed"]
         Map r = result as Map
-        if (r.__workerValidation != null) return [outcome: "failed", error: "validation refused the call"]
+        if (r.__workerValidation != null) return [outcome: r.partial == true ? "partial" : "failed", error: "validation refused the call"]
         if (r.status?.toString() == "in_progress") {
             return r.requestId != null ? [outcome: "accepted"]
                 : [outcome: "partial", error: "paused with remaining work in the result"]
@@ -4693,6 +4731,7 @@ private Map _mrtrCommitSlice(String stateId, Map rec, Map claim, Map executionAr
                 // The write log calls a failure without partial "failed", which reads as safe to repeat.
                 def rows = [merged.results, merged.installs, merged.updates].find { it instanceof List }
                 if (!(rows instanceof List) || rows.any { it instanceof Map && it.success == true }) capped.partial = true
+                if (rows instanceof List && rows.any { it instanceof Map && it.outcomeUnknown == true }) capped.outcomeUnknown = true
                 capped.note = "The completed slices remain committed. aggregate carries what " +
                     "each slice did" +
                     (merged.backup != null ? " and a rollback handle in aggregate.backup" : "") +
@@ -4793,6 +4832,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
             int driverSucceeded = out.get(driverField).count { it?.success == true }
             out.success = out.success == true && driverSucceeded == driverCount
             if (driverSucceeded > 0 && driverSucceeded < driverCount) out.partial = true else out.remove("partial")
+            if (out.get(driverField).any { it?.outcomeUnknown == true }) out.outcomeUnknown = true
             String driverVerb = driverField == "installs" ? "installed" : "updated"
             out.message = out.success ? "All ${driverCount} driver(s) ${driverVerb} successfully." :
                 "${driverSucceeded} of ${driverCount} driver(s) ${driverVerb} successfully."
@@ -4812,6 +4852,7 @@ private def _mrtrAggregateTerminal(Map rec, result, String stateId = null) {
                 out.error = "${out.failedCount} of ${out.count} device command(s) failed; ${out.sentCount} were sent. See results[] for the per-device cause.".toString()
                 out.note = _deviceBatchFailureNote()
             }
+            if (out.results.any { it instanceof Map && it.outcomeUnknown == true }) out.outcomeUnknown = true else out.remove("outcomeUnknown")
             break
     }
     // Only the pause marker: a tool's own status field (hub_get_radio_details' pollers) is a result.
@@ -4970,7 +5011,7 @@ def _runMrtrSliceBody(Map job = [:]) {
             } catch (Exception workerErr) {
                 if (workerErr instanceof IllegalArgumentException) {
                     // A refusal keeps the request path's validation contract on every replay: the reactive guide
-                    // hint, a failed outcome, and the earlier slices' ledger with what did not run.
+                    // hint, a failed (or partial) outcome, and the earlier slices' ledger with what did not run.
                     Map refusal = [__workerValidation: workerErr.message]
                     _mrtrAttachLedger(refusal, rec, true)
                     _mrtrStoreTerminalOrLog(stateId, rec, claim, refusal, rec.leafTool)
@@ -5044,6 +5085,9 @@ def _mrtrRecentOperations(int limit = 10) {
                 (rec.terminalResult instanceof Map && rec.terminalResult.status == "in_progress" ? "accepted" : "finished")
         } else if (status == "active") {
             phase = (rec.claimId != null) ? "running" : "paused_resuming"
+        } else if (status == "abandoned") {
+            // Refused in the request after its claim; slices committed before the refusal stay applied.
+            phase = "finished_with_error"
         } else {
             phase = status ?: "unknown"
         }
@@ -5056,6 +5100,15 @@ def _mrtrRecentOperations(int limit = 10) {
                 if (result.containsKey(it)) row.put(it, result.get(it))
             }
             if (result.device instanceof Map && result.device.id != null) row.deviceId = result.device.id
+            if (result.partial == true) row.partial = true
+            if (result.outcomeUnknown == true || result.outcome == "unknown") row.outcomeUnknown = true
+            // A refusal the worker's own argument checks made carries only its message.
+            if (result.__workerValidation != null) row.putAll([success: false, error: result.__workerValidation.toString()])
+        } else if (status == "abandoned") {
+            int ran = (rec.rounds ?: 0) as Integer
+            row.putAll([success: false, error: rec.reason?.toString() ?: (ran > 0 ? "refused after ${ran} slice(s) had run".toString() : "refused before it ran")])
+            // As the write log's partial outcome: what the earlier slices changed was not undone.
+            if (_mrtrAppliedSome(rec)) row.partial = true
         }
         rows << row
     }
@@ -5226,9 +5279,9 @@ private void _mrtrAbandon(String stateId, Map originalRec, Map claim, String rea
             rec.remove("claimedAt")
             rec.remove("checkpoint")
             _mrtrPutLocked(stateId, rec)
-            // The write log's started record needs its finish; a refusal after committed slices is partial.
+            // The write log's started record needs its finish: partial when an earlier slice may have changed the hub.
             if (rec.audit instanceof Map) {
-                finished = (rec.audit as Map) + [writeId: stateId, outcome: ((rec.rounds ?: 0) as Integer) > 0 ? "partial" : "failed",
+                finished = (rec.audit as Map) + [writeId: stateId, outcome: _mrtrAppliedSome(rec) ? "partial" : "failed",
                     durationMs: (rec.updatedAt as Long) - ((rec.startedAt ?: rec.updatedAt) as Long)]
             }
         } finally {
@@ -5736,6 +5789,8 @@ def _responseTooLargeSuggestion(String toolName) {
             return "This rule's document is too large to return and has no pages. Open the rule on the hub to read or edit it, or replace it with hub_set_visual_rule. hub_delete_native_app still backs it up."
         case "hub_get_hub_mesh":
             return "Page the shared/linked lists with cursor='' then nextCursor (50 rows of each list per page)."
+        case "hub_list_device_events":
+            return "Page it: pass cursor:'' and follow nextCursor with the same other arguments; each page fits the response. Or read a shorter window with since and until."
         default:
             // Write advice for every tool not classified read-only and not a gateway (a gateway name here is a
             // catalog call, which reads), so an unclassified tool errs toward it: telling a read not to repeat is
@@ -6169,13 +6224,13 @@ def getGatewayConfig() {
                 ]
             ],
             hub_manage_mcp: [
-                description: "Developer Mode self-administration: tools that let an LLM agent or CI/CD pipeline manage the MCP rule app's own configuration, scope, and operational state without manual UI intervention. Requires `enableDeveloperMode` toggle in the MCP rule app settings (default OFF). Each write is logged at WARN level for audit. Covers self-settings including the device-access scope (selectedDevices); additional self-admin tools (true Hub Variables namespace support, artifact cleanup) are planned as follow-ups under the same toggle.",
+                description: "Developer Mode self-administration: change the MCP rule app's own settings, its device-access scope and its per-client tokens without the hub UI. Requires the `enableDeveloperMode` toggle (default OFF). Each change is logged at WARN for audit, whatever the MCP log level.",
                 tools: ["hub_update_mcp_settings"],
                 summaries: [
-                    hub_update_mcp_settings: "Update one or more of the MCP rule app's own settings (toggles, log level, tuning params, and the device-access scope selectedDevices), or manage per-client access tokens. Args: settings (map of key→value) | clientToken {action, clientId?, label?, access?}, confirm=true. Allowlist-gated; selectedDevices ids validated atomically."
+                    hub_update_mcp_settings: "Update one or more of the MCP rule app's own settings (toggles, log level, tuning params, and the device-access scope selectedDevices), or manage per-client access tokens. Args: settings (map of key→value) | clientToken {action, clientId?, label?, access?}, confirm=true. Every page setting except a few UI-only ones; selectedDevices ids validated atomically."
                 ],
                 searchHints: [
-                    hub_update_mcp_settings: "self-admin developer mode per-client access token client token create revoke rotate grant narrow tools toggle setting log level tuning [[LEGACY]]loopGuard maxCapturedStates [[/LEGACY]]enableRead [[LEGACY]]enableCustomRuleEngine [[/LEGACY]]useGateways gateway mode consolidate flat tools ci automation enableMandatoryBPS best practice acknowledgment gate device access scope authorize selectedDevices grant revoke replace which devices mcp server can see control authorization lockout bypassDeviceAllowlist bypass device allowlist reach every any device on hub ignore selection unlisted device full hub access enableLocalAccess enableCloudAccess local cloud remote LAN endpoint access disable block connection"
+                    hub_update_mcp_settings: "self-admin developer mode per-client access token client token create revoke rotate grant narrow tools toggle setting log level tuning [[LEGACY]]loopGuardMax loopGuardWindowSec maxCapturedStates [[/LEGACY]]enableRead [[LEGACY]]enableCustomRuleEngine [[/LEGACY]]useGateways gateway mode consolidate flat tools ci automation enableMandatoryBPS best practice acknowledgment gate device access scope authorize selectedDevices grant revoke replace which devices mcp server can see control authorization lockout bypassDeviceAllowlist bypass device allowlist reach every any device on hub ignore selection unlisted device full hub access enableLocalAccess enableCloudAccess local cloud remote LAN endpoint access disable block connection"
                 ]
             ],
             hub_read_devices: [
@@ -6184,7 +6239,7 @@ def getGatewayConfig() {
                 summaries: [
                     hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot (mode + one line per device). Args: scope? (authorized/all/owned), format? (summary/detailed/ids/context), labelFilter?, capabilityFilter?, roomFilter?, tagFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields, saved preferences, driver identity, and read status before an update.",
-                    hub_list_device_events: "Recent device events, a time-windowed history (hoursBack, max 168), an absolute bookmark (since -- events after an exact timestamp; round-trip a returned date) with an optional end (until), per-app events (appId), or location and hub events (mode/HSM/hub-variable, reboots/low memory; omit deviceId/appId). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
+                    hub_list_device_events: "Recent device events, a time-windowed history (hoursBack, max 168), an absolute bookmark (since -- events after an exact timestamp; round-trip a returned date) with an optional end (until), per-app events (appId), or location and hub events (mode/HSM/hub-variable, reboots/low memory; omit deviceId/appId). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?, cursor?",
                     hub_get_compatible_devices: "Search Hubitat's compatible-device catalog (brands/models + pairing/exclude/factory-reset instructions). Args: query?, brand?, protocol?, deviceType?, includeInstructions?, cursor?",
                     hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?, cursor?"
                 ],
@@ -6243,7 +6298,7 @@ def getGatewayConfig() {
                     hub_create_device: "Create a device from a driver-type id (hub_list_drivers include='all'); for LAN/integration/software drivers, NOT radio hardware (pair those); or import MQTT devices. Args: deviceTypeId, label?, room?, confirm, or mqttRead / mqttImport",
                     hub_list_devices: "List devices with current states from the hub's Devices page; format='context' = plain-text house snapshot. Args: scope?, format?, labelFilter?, capabilityFilter?, roomFilter?, tagFilter?, disabled?, staleHours?, changedSince?, stateFilter?, attributeNames?, fields?, limit?, cursor?, deviceIds?, waitFor? (needs deviceIds, max 20: block until an attribute matches, mode any/all)",
                     hub_get_device: "Inspect one device. Args: deviceId, mode? (summary/configuration/details), sections? (details mode), fields? (configuration/details field selector), cursor? (continue one oversized scalar), dependentsCursor? (page relationships.appsUsing), waitFor? (summary mode: block until an attribute matches). Configuration mode discovers editable fields and preference definitions/current values before an update.",
-                    hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?",
+                    hub_list_device_events: "Recent device events, a time-windowed history, an absolute bookmark (since) with an optional end (until), per-app events (appId), or location and hub events (reboots, low memory). Args: deviceId?, appId?, hoursBack?, since?, until?, attribute?, limit?, cursor?",
                     hub_get_hub_mesh: "Read Hub Mesh (hub-to-hub device/variable sharing on the LAN) as the hub reports it: enabled state, peer hubs (hubList), shared/linked devices + hub variables, sync interval, mode-following hub. Args: includeToken?, cursor?",
                     hub_update_hub_mesh: "Change Hub Mesh settings or run its maintenance actions (enable/disable needs a hub reboot; per-device sharing is hub_update_device fields.meshEnabled). Args: enabled?, fullRefreshInterval? (seconds, 0=never), alwaysFetchOnFullRefresh?, modeHubId? ('none'=local modes), peerHubId?+peerToken?, refreshNow?, reconnect?, regenerateToken? + confirm, migrateLinkedDevices? {sourceHubId, targetHubId} + confirm"
                 ],
@@ -6678,12 +6733,42 @@ def annotationsForGateway(List visibleSubTools, Set readOnlyNames, Set idempoten
     return ann
 }
 
+private void _refuseGatewayArgs(toolArgs) {
+    throw new IllegalArgumentException("Gateway arg 'args' must be a JSON object of the tool's arguments; got ${toolArgs instanceof List ? 'an array' : toolArgs instanceof Number ? 'a number' : toolArgs instanceof Boolean ? 'a boolean' : 'a ' + _typeName(toolArgs)}.")
+}
+
 def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChecked = false) {
     def gwConfig = getGatewayConfig()
     def config = gwConfig[gatewayName]
     if (!config) {
         throw new IllegalArgumentException("Unknown gateway: ${_externalToolName(gatewayName as String)}")
     }
+    // A catalog call ignores args, but a value that could never be the tool's arguments is still refused.
+    // Defensive: some MCP clients (e.g. Sonnet subagents) serialize inner `args`
+    // as a JSON-encoded string instead of a Map. Parse it transparently so the
+    // gateway dispatch is not brittle to that serialization quirk.
+    // Non-string args (Map, null) fall through the `instanceof String` check unchanged.
+    if (toolArgs instanceof String) {
+        def parsed
+        try {
+            parsed = new groovy.json.JsonSlurper().parseText(toolArgs as String)
+        } catch (Exception e) {
+            throw new IllegalArgumentException(
+                "Gateway arg 'args' was a String but not valid JSON. " +
+                "Expected either a JSON object or a JSON-encoded string of an object. " +
+                "Parse error: ${e.message ?: e.toString()}"
+            )
+        }
+        if (!(parsed instanceof Map)) {
+            def parsedType = (parsed instanceof List) ? "Array" : (parsed == null ? "null" : "non-object")
+            throw new IllegalArgumentException(
+                "Gateway arg 'args' was a String that parsed to a JSON ${parsedType}, not a JSON object. " +
+                "Expected either a JSON object or a JSON-encoded string of an object."
+            )
+        }
+        toolArgs = parsed as Map
+    }
+    if (toolArgs != null && !(toolArgs instanceof Map)) _refuseGatewayArgs(toolArgs)
 
     if (!toolName) {
         // Catalog mode: return full schemas for the VISIBLE tools in this gateway.
@@ -6729,30 +6814,6 @@ def handleGateway(gatewayName, toolName, toolArgs, reqT0 = null, boolean bpsChec
         throw new IllegalArgumentException("Cannot call a gateway from within a gateway")
     }
 
-    // Defensive: some MCP clients (e.g. Sonnet subagents) serialize inner `args`
-    // as a JSON-encoded string instead of a Map. Parse it transparently so the
-    // gateway dispatch is not brittle to that serialization quirk.
-    // Non-string args (Map, null) fall through the `instanceof String` check unchanged.
-    if (toolArgs instanceof String) {
-        def parsed
-        try {
-            parsed = new groovy.json.JsonSlurper().parseText(toolArgs as String)
-        } catch (Exception e) {
-            throw new IllegalArgumentException(
-                "Gateway arg 'args' was a String but not valid JSON. " +
-                "Expected either a JSON object or a JSON-encoded string of an object. " +
-                "Parse error: ${e.message ?: e.toString()}"
-            )
-        }
-        if (!(parsed instanceof Map)) {
-            def parsedType = (parsed instanceof List) ? "Array" : (parsed == null ? "null" : "non-object")
-            throw new IllegalArgumentException(
-                "Gateway arg 'args' was a String that parsed to a JSON ${parsedType}, not a JSON object. " +
-                "Expected either a JSON object or a JSON-encoded string of an object."
-            )
-        }
-        toolArgs = parsed as Map
-    }
 
     // Option D: Pre-validate required parameters and throw a helpful error listing ALL
     // of them at once (types/enums/descriptions) so a gateway-mode caller -- which sees
@@ -7262,7 +7323,7 @@ def executeTool(toolName, args, boolean bpsChecked = false) {
                 // since/until bound a window -- like hoursBack/attribute they route to windowed
                 // history mode, not the recent-N path.
                 if (args.deviceId != null && args.hoursBack == null && args.attribute == null && args.since == null && args.until == null)
-                    return toolGetDeviceEvents(args.deviceId, args.limit != null ? args.limit : 10)
+                    return toolGetDeviceEvents(args.deviceId, args.limit != null ? args.limit : 10, args.cursor)
                 return toolGetDeviceHistory(args)
             // Rule Management - now using child apps
             case "hub_get_custom_rule":
@@ -11780,7 +11841,7 @@ private Map _rmForceDeleteApp(Integer appId) {
 
 
 def currentVersion() {
-    return "6.2.9"
+    return "6.2.10"
 }
 
 
@@ -11873,45 +11934,47 @@ String _guideSectionServed(String key, String body) {
     return lines.join("\n") + "\n\n" + (body ?: '')
 }
 
-// Map a tool to the hub_get_tool_guide section that documents IT (issue #299); a read-only tool
-// gets only the hint, since the gate and the key-publishing sections skip reads. This is the
-// reactive hint's whole point: on an error, point the LLM at the FAILING tool's own reference, not
-// a generic page -- so where a section splits into sub-keys, the hint names the SUB-key that holds
-// the failing tool's own block, not the parent. Keys are real
-// keys in getToolGuideSections() / getToolGuideSubSections(); the groupings mirror where each
-// family already cites hub_get_tool_guide(section=...) in its descriptions/errors. Returns null
-// for tools with no dedicated section -- those get NO reactive hint (a generic pointer is exactly
-// what this feature must avoid). The map also selects the gate's required key (null ->
-// best_practice_reference), so it must match best_practice_reference's tool list, and a sub-section
-// that publishes a key must map every write tool it documents to that key (both drift guards).
+// Map a tool to the hub_get_tool_guide section that documents IT (issue #299): where a section
+// splits into sub-keys, the sub-key holding the tool's own block. It also selects the gate's
+// required key (null -> best_practice_reference), so best_practice_reference's tool list must
+// match it (drift guard). A write tool maps to the section holding its "### " heading; the rows
+// here are tools the guide documents without one, or under another section's key, and the reads
+// that get the reactive hint. Null for a tool with no section: no hint, by design.
 def _guideSectionForTool(toolName) {
     def t = (toolName ?: '').toString()
     if (t == 'hub_set_rule') return 'set_rule_reference'
-    if (t == 'hub_set_visual_rule') return 'visual_rule_reference'
     if (t.endsWith('_custom_rule')) return 'rules'
     if (t == 'hub_set_native_app') return 'set_native_app_reference'
-    if (t in ['hub_delete_native_app', 'hub_clone_native_app',
-              'hub_export_native_app', 'hub_import_native_app']) return 'builtin_app_tools_crud'
-    if (t in ['hub_set_app_disabled', 'hub_call_rule',
-              'hub_set_rule_private_boolean']) return 'builtin_app_tools_rules'
+    if (t in ['hub_set_app_disabled', 'hub_set_rule_private_boolean']) return 'builtin_app_tools_rules'
     if (t in ['hub_get_device', 'hub_update_device']) return 'update_device'
-    if (t == 'hub_manage_virtual_device') return 'virtual_devices'
-    if (t in ['hub_create_dashboard', 'hub_update_dashboard', 'hub_delete_dashboard']) return 'dashboards'
-    if (t in ['hub_create_room', 'hub_update_room']) return 'rooms'
-    if (t in ['hub_create_backup', 'hub_delete_backup', 'hub_restore_backup']) return 'backup'
-    if (t in ['hub_install_bundle', 'hub_delete_bundle', 'hub_export_bundle']) return 'bundles'
     if (t in ['hub_write_file', 'hub_delete_file']) return 'file_manager'
-    if (t in ['hub_call_zwave', 'hub_set_zwave', 'hub_call_zigbee', 'hub_set_zigbee',
-              'hub_call_matter']) return 'hub_admin_write_radios'
-    if (t in ['hub_call_device_command', 'hub_call_device_swap', 'hub_call_device_replace',
-              'hub_create_device']) return 'hub_admin_write_devices'
-    if (t in ['hub_delete_device', 'hub_delete_room', 'hub_delete_item', 'hub_reboot', 'hub_shutdown',
-              'hub_update_firmware', 'hub_call_destructive_ops']) return 'hub_admin_write_destructive'
-    if (t in ['hub_update_app', 'hub_update_driver', 'hub_update_library', 'hub_create_app', 'hub_create_driver',
-              'hub_create_library', 'hub_update_package']) return 'hub_admin_write_code'
-    if (t in ['hub_report_issue', 'hub_get_logs', 'hub_delete_logs']) return 'performance_diagnostics'
-    if (t == 'hub_set_system_settings') return 'hub_admin_settings'
-    return null
+    if (t in ['hub_delete_device', 'hub_delete_room', 'hub_delete_item', 'hub_reboot', 'hub_shutdown']) return 'hub_admin_write_destructive'
+    if (t in ['hub_report_issue', 'hub_get_logs']) return 'performance_diagnostics'
+    return _guideHeadingSections()[t]
+}
+
+// Write tool -> the section or sub-section whose "### " heading first names it. Built once per
+// metadata cache, in a closure so its call sites stay out of the app class. The settings tool is
+// never gated, so it maps to nothing.
+private Map _guideHeadingSections() {
+    def cached = _toolMetadataGet("guideHeadingSections")
+    if (cached != null) return cached as Map
+    Map built = {
+        def readOnly = getReadOnlyToolNames()
+        Set writes = _toolCatalogIndexes().names.findAll { !readOnly.contains(it) && it != 'hub_update_mcp_settings' } as Set
+        def registry = getToolGuideSubSections()
+        Map out = [:]
+        _servedGuideSections().each { key, text ->
+            def subs = registry[key]
+            guideSectionBlocks(text).drop(1).each { block ->
+                String heading = block.split("\n", -1)[0].substring(4)
+                def owner = subs ? subs.find { sub, prefixes -> prefixes.any { heading.startsWith(it) } }?.key : key
+                (heading =~ /\bhub_\w+/).each { tool -> if (owner && tool in writes && !out.containsKey(tool)) out.put(tool, owner) }
+            }
+        }
+        out
+    }.call()
+    return _toolMetadataPut("guideHeadingSections", built) as Map
 }
 
 // Reactive best-practice hint (issue #299, always on). On the error of a tool with its own guide
@@ -12041,6 +12104,9 @@ If you are calling one of these tools, you must read its section for that sectio
 - hub_call_zwave -> hub_admin_write_radios
 - hub_set_zigbee -> hub_admin_write_radios
 - hub_set_zwave -> hub_admin_write_radios
+- hub_manage_mode -> hub_admin_write_system
+- hub_set_mode_manager -> hub_admin_write_system
+- hub_update_hub_mesh -> hub_admin_write_system
 - hub_delete_logs -> performance_diagnostics
 - hub_create_room -> rooms
 - hub_update_room -> rooms
@@ -12053,6 +12119,11 @@ If you are calling one of these tools, you must read its section for that sectio
 [[/LEGACY]]- hub_set_native_app -> set_native_app_reference
 - hub_set_rule -> set_rule_reference
 - hub_update_device -> update_device
+- hub_create_connector -> variables
+- hub_create_variable -> variables
+- hub_delete_connector -> variables
+- hub_delete_variable -> variables
+- hub_set_variable -> variables
 - hub_manage_virtual_device -> virtual_devices
 - hub_set_visual_rule -> visual_rule_reference
 Every other write tool uses this section's key.
@@ -12072,11 +12143,11 @@ pointer to THAT tool's own guide section -- follow it for the failing tool's ref
 
         tool_access: '''## Gateways, Permissions & Catalog Shape
 
-**Gateways.** With the default "Consolidate tools behind category gateways" setting ON, most tools sit behind domain gateways. Call a gateway with no arguments to get the schemas of its visible sub-tools, then call it with `tool='<name>'` and `args={...}` to run one. `hub_read_*` gateways contain only read-only tools; `hub_manage_*` gateways contain at least one write, and a read tool may appear in both kinds. `hub_manage_virtual_device` and `hub_manage_mode` are direct tools, not gateways. `hub_search_tools` finds any tool by natural-language query. A gateway call is permission-checked per sub-tool, exactly like a direct call.
+**Gateways.** With the default "Consolidate tools behind category gateways" setting ON, most tools sit behind domain gateways. Call a gateway with no arguments to get the schemas of its visible sub-tools, then call it with `tool='<name>'` and `args={...}` to run one. `hub_read_*` gateways contain only read-only tools; `hub_manage_*` gateways contain at least one write, and a read tool may appear in both kinds. `hub_manage_virtual_device` and `hub_manage_mode` are direct tools, not gateways. `hub_search_tools` finds any tool by keywords. A gateway call is permission-checked per sub-tool, exactly like a direct call.
 
 **Flat mode.** With that setting OFF, `tools/list` lists every tool individually and `hub_search_tools` is hidden. A cached call to a gateway name then returns an error naming the sub-tools to call directly. The Read/Write masters, [[LEGACY]]the legacy Custom Rule Engine toggle, [[/LEGACY]]Developer Mode and the Advanced per-tool overrides also add or remove `tools/list` entries, so the visible catalog differs per install. After any of these change, the client may need to reconnect.
 
-**Hub API documentation.** `hub_get_tool_guide(platformApiSearch='<words>')` searches the hub's own Groovy API reference (firmware 2.5.2+, Settings > For Developers > API documentation) and returns ranked class and method matches with signatures, 25 per page (follow `nextCursor`). `hub_get_tool_guide(platformApiPage='<pageId>')` returns one class with every method's full description, 40 per page (fewer when long descriptions would pass ~60 KB; a description past 20,000 characters is cut and flagged `descriptionTruncated`). Use it when writing or reviewing app and driver code. The docs do not mark which methods the sandbox restricts to system apps, so test a method from a user app before relying on it.
+**Hub API documentation.** `hub_get_tool_guide(platformApiSearch='<words>')` searches the hub's own Groovy API reference (firmware 2.5.2+, Settings > For Developers > API documentation) and returns ranked class, method and property matches with signatures or types, 25 per page (follow `nextCursor`). `hub_get_tool_guide(platformApiPage='<pageId>')` returns one class with every property's and method's full description, properties first, 40 per page (fewer when long descriptions would pass ~60 KB; a description past 20,000 characters is cut and flagged `descriptionTruncated`). Members a class inherits are on the pages in its `extendsPageIds`; open each the same way. Use it when writing or reviewing app and driver code. The docs do not mark which methods the sandbox restricts to system apps, so test a method from a user app before relying on it.
 
 **Permissions.** Two masters, Read and Write, gate every tool. Both are ON by default, and only an explicit OFF blocks. A tool under an OFF master disappears from `tools/list` and `hub_search_tools`, and a cached call fails with "Read tools are disabled..." or "Write tools are disabled...". Direct the user to the Read/Write toggles in the MCP app settings. On the Advanced: Per-tool Overrides page, individual tools or whole gateways can be switched OFF. These overrides are deny-only (they never re-enable what a master hides), and a cached call fails with "...is disabled in Advanced settings (Per-tool Overrides)...". Destructive writes also need `confirm=true` plus a backup <24h, regardless of the masters. Self-administration tools also need Developer Mode (see hub_update_mcp_settings).
 ''',
@@ -12157,7 +12228,7 @@ Each action takes only the arguments listed for it besides `target`, `action` an
 - `success:true` carries the new `appId`, `driverId` or `libraryId` and `version`.
 - `success:false` with the hub's error (for example a compile error) means nothing was saved. Fix the source and retry.
 - hub_create_driver: send driver creates one at a time, waiting for one to finish before sending the next. To create several, use `installs[]`, which runs its entries in order.
-- `success:false` saying the install is unverified, or that the request failed: the outcome is unknown. Check hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries before retrying, because saving the same definition again creates a duplicate at a new id.
+- `success:false` with `outcomeUnknown: true` (the install is unverified, or the request failed): the outcome is unknown. Check hub_list_apps(scope='types'), hub_list_drivers or hub_list_libraries before retrying, because saving the same definition again creates a duplicate at a new id. A failed update, or an `installs[]`/`updates[]` entry, with the same flag may also have saved: read the code back before sending it again.
 - hub_create_driver bulk mode: `installs=[{source|sourceFile|importUrl}, ...]`, which cannot be combined with the single-item fields. Items run in order and continue past failures. Each item reports its own `driverId`, `success`, `version` and `error`, and the top-level `success` is true only when every item succeeded, with `partial: true` when some did and some did not. An entry with an unknown key is refused alone, before anything is saved for it. A 2026-07-28 client continues a long batch automatically, up to 8 continuation slices; one still unfinished then ends in `continuation_limit`, which names what did not run. On a 2025-11-25 client a call that stops at the time budget returns `status:"in_progress"` with `installsRemaining`; send only those again.
 - Slow writes: a 2026-07-28 client continues every call automatically and can replay its retained terminal response. A 2025-11-25 client can lose the response on a transport drop while the hub still commits the write, so check the list tool before retrying. See the slow_ops section.
 
@@ -12224,21 +12295,21 @@ A success returns `version`, plus `releaseNotesUrl` and `beta` when the update c
 
 ### hub_update_mcp_settings
 
-**`selectedDevices` — the MCP device-access scope.** Pass `{"mode":"replace"|"add"|"remove", "ids":[<device id strings>], "allowEmpty":<bool>}` -- or a bare array as shorthand for replace (`{"selectedDevices":["42","108"]}` == `{mode:"replace", ids:["42","108"]}`).
+**`selectedDevices` — the MCP device-access scope.** Pass `{"mode":"replace"|"add"|"remove", "ids":[<device id strings>], "allowEmpty":<bool>}` -- or a bare array as shorthand for replace (`{"selectedDevices":["42","108"]}` == `{mode:"replace", ids:["42","108"]}`). Any other key in the object is refused by name.
 
 - `replace` sets the authorized set to exactly `ids`.
 - `add` unions `ids` with the current set (safest for "grant one device" -- no need to re-enumerate the whole list).
 - `remove` subtracts `ids`.
 
-For replace/add every id is validated against the full hub device list (discover ids via `hub_list_devices(scope='all')`, each carries an `mcpAuthorized` flag) -- one unknown id rejects the whole batch and nothing is written; `remove` does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty the scope unless `allowEmpty:true`.
+For replace/add every id is validated against the full hub device list (discover ids via `hub_list_devices(scope='all')`, each carries an `mcpAuthorized` flag) -- one unknown id rejects the whole batch and nothing is written; `remove` does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty a scope that has devices unless `allowEmpty:true`. A deleted device is not in the scope the tool reads, or in `removed`. Every scope write also clears the deleted devices the hub still keeps in the setting and lists them in `removedMissing`, each as `{id, name}` with the name the hub gave it (once cleared, the hub no longer has it); when the app page cannot be read, they are still cleared, `removedMissing` is empty and `selectedDevices.warning` says why.
 
-If the hub's Devices page cannot be read while validating a `replace` or `add`, the call returns an error and nothing is written; retry later. An empty scope still leaves MCP-managed virtual devices reachable. On success the response carries `selectedDevices: {mode, authorizedDeviceIds, authorizedCount, added, removed}`.
+If the hub's Devices page cannot be read while validating a `replace` or `add`, the call returns an error and nothing is written; retry later. An empty scope still leaves MCP-managed virtual devices reachable. On success the response carries `selectedDevices: {mode, authorizedDeviceIds, authorizedCount, added, removed, removedMissing}`.
 
 **`enableLocalAccess` / `enableCloudAccess`** -- allow requests over the LAN endpoint / the Hubitat cloud endpoint (both ON by default). A disabled endpoint answers HTTP 403 to every request, even with a valid token; turning it back on restores access with the same token and URL. A call cannot turn off the connection it arrived on (that would lock the caller out) -- switch it off from the other connection or the app page on the hub. `hub_get_info` reports both as `localAccessEnabled` / `cloudAccessEnabled`.
 
 **`backupBeforeRuleEdits` / `backupEveryRuleWrite`** -- when an edit to a native rule or other classic app takes a snapshot first. `backupBeforeRuleEdits` (default ON) takes one fresh snapshot per edit batch or form workflow of a Rule Machine rule or Button Rule; any other classic app reuses its snapshot from the last hour, and restoring that one also undoes the edits made since. `backupEveryRuleWrite` (default OFF) gives those apps a fresh snapshot for every update or form workflow too; the steps within one still share its first snapshot.
 
-**`clientToken`** (instead of `settings`) -- manage per-client access tokens, the same operations as Advanced > Per-client access tokens on the app page. `{action: "list"}` returns every client with its `clientId`, `label`, `token` and `access`. `{action: "create", label, access?}` issues a token (firmware 2.5.2+; the label is 1-40 characters, no comma, unused) that starts with every grantable tool on, applies `access` if given, and returns the token plus its `localUrl` / `cloudUrl` (those carry the token in the query string, which proxies and client logs can record; where the client supports it, send the token as an `Authorization: Bearer` header instead, which both endpoints accept). `{action: "update", clientId, access}` changes a client's access, `{action: "rotate", clientId}` issues it a new token (the old one is refused at once) and `{action: "revoke", clientId}` removes it. `list` also reports `untrackedTokens`, tokens the hub accepts that belong to no client (left by two token changes racing); they are refused, and `{action: "revokeUntracked"}` revokes them. With `redactAccessTokens` on, every token this returns is masked. `access` takes any of `tools` (a list of tool names, or `"all"`; the main-token-only tools cannot be granted, and `hub_get_tool_guide` / `hub_search_tools` are always included), `read`, `write`, `local`, `cloud` (booleans; they can only narrow the main-page settings) and `toolNumber` (`main`, `none` or a digit). A bad `access` map is refused before anything changes. Only the main token reaches this tool, so the tokens it returns give nothing the caller lacks; treat them as secrets all the same.
+**`clientToken`** (instead of `settings`) -- manage per-client access tokens, the same operations as Advanced > Per-client access tokens on the app page. `{action: "list"}` returns every client with its `clientId`, `label`, `token` and `access`. `{action: "create", label, access?}` issues a token (the label is 1-40 characters, no comma, unused) that starts with every grantable tool on, applies `access` if given, and returns the token plus its `localUrl` / `cloudUrl` (those carry the token in the query string, which proxies and client logs can record; where the client supports it, send the token as an `Authorization: Bearer` header instead, which both endpoints accept). `{action: "update", clientId, access}` changes a client's access, `{action: "rotate", clientId}` issues it a new token (the old one is refused at once) and `{action: "revoke", clientId}` removes it. `list` also reports `untrackedTokens`, tokens the hub accepts that belong to no client (left by two token changes racing); they are refused, and `{action: "revokeUntracked"}` revokes them. With `redactAccessTokens` on, every token this returns is masked. `access` takes any of `tools` (a list of tool names, or `"all"`; the main-token-only tools cannot be granted, and `hub_get_tool_guide` / `hub_search_tools` are always included), `read`, `write`, `local`, `cloud` (booleans; they can only narrow the main-page settings) and `toolNumber` (`main`, `none` or a digit). A key other than `action`, `clientId`, `label` and `access`, or a bad `access` map, is refused by name before anything changes. So is a key the action does not take, such as `label` on `update`. When the hub refuses a `create`, `rotate`, `revoke` or `revokeUntracked`, the result is `success: false` and `error` ends with what the hub said ("OAuth is not enabled for this App" means OAuth must be turned on for this app in Apps Code). Only the main token reaches this tool, so the tokens it returns give nothing the caller lacks; treat them as secrets all the same.
 
 **Which settings.** Every setting on the app's main and Advanced pages can be written, with the type, range and options the page gives it, except these, which stay UI-only:
 - `enableWrite` -- would disable this tool's own write path mid-session.
@@ -12246,11 +12317,11 @@ If the hub's Devices page cannot be read while validating a `replace` or `add`, 
 - `disabled_tools` / `disabled_gateways` -- could self-disable this tool.
 - `protectedAppIds`, `additionalAllowedOrigins` -- protections an agent must not weaken.
 
-A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on.
+A key that is not a setting on those pages is refused with the list of settings, and a bad value with the type, range or options the page accepts. `maxConcurrentWrites` 0 removes the cap on concurrent writes. A setting the page shows only while another is on (`hubToolNumber` under `enableHubToolNumber`) is accepted once that one is on. The backup settings (`backupBeforeRuleEdits`, `backupEveryRuleWrite`, `backupBudgetMb`) are described in `hub_get_tool_guide(section='backup')`.
 
 **Schema refresh / reconnect.** Changing `enableRead`, [[LEGACY]]`enableCustomRuleEngine`, `enableCustomRuleReadOnly`, [[/LEGACY]]`useGateways` or the tool-name digit reshapes `tools/list`; changing `selectedDevices` changes which devices are visible. So MCP clients may need to reconnect to refresh cached schemas / device visibility.
 
-**Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful write is logged at WARN for audit. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings. A key that is not a setting on those pages is refused with the list of settings.
+**Gating.** Requires Developer Mode, which is the "Enable Developer Mode Tools" toggle (default OFF, can only be turned off in the Hubitat UI). It also requires the Write master, `confirm=true` and a backup <24h. Each successful change is logged at WARN in the MCP log (component `developer-mode`), whatever the MCP log level: the settings and values written, the scope's mode, resulting set, `added`, `removed` and `removedMissing`, and each client-token action with its `clientId`, never a token. On "Developer Mode tools are disabled", direct the user to that toggle in the MCP app settings.
 
 ### hub_get_hub_mesh
 
@@ -12319,11 +12390,7 @@ Deploys every declared library bundle + app from the manifest at `ref`, saving t
 
 ### hub_update_mcp_settings — bypassDeviceAllowlist (DANGEROUS escape hatch)
 
-`bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. On firmware older than 2.5.0, native device operations use the MCP app's Hub Security credentials when Hub Security is enabled. On 2.5.0 and later no credentials are involved -- an app's loopback requests are exempt from the hub login. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Swap and replace both verify a bypass-only id against native metadata before any native request.[[LEGACY]] The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.[[/LEGACY]]
-
-**selectedDevices** is the MCP device-access scope. Pass {"mode":"replace"|"add"|"remove", "ids":[<device id strings>], "allowEmpty":<bool>} -- or a bare array as shorthand for replace ({"selectedDevices":["42","108"]} == {mode:"replace", ids:["42","108"]}). 'replace' sets the authorized set to exactly ids; 'add' unions ids with the current set (safest for "grant one device" -- no need to re-enumerate the whole list); 'remove' subtracts ids. For replace/add every id is validated against the full hub device list (discover ids via hub_list_devices(scope='all'), each carries an mcpAuthorized flag) -- one unknown id rejects the whole batch and nothing is written; 'remove' does not validate (removing an absent/since-deleted id is a no-op). Refuses to empty the scope unless allowEmpty:true.
-
-**UI-only settings** (hub_update_mcp_settings refuses them): enableWrite (would disable this tool's own write path mid-session), enableDeveloperMode (lockout protection -- must stay UI-only to disable), disabled_tools/disabled_gateways (could self-disable this tool), protectedAppIds and additionalAllowedOrigins (protections an agent must not weaken).
+`bypassDeviceAllowlist` (bool, default OFF) removes the device-selection boundary when enabled. Device reads, commands, configuration writes, inventory, health checks, dependent lookups, swaps and replacements use native hub endpoints. With bypass OFF, access is limited to selected devices plus MCP-owned children. With bypass ON, these operations can reach any existing device; the Read/Write masters, confirmations and operation-specific eligibility checks still apply. MCP-owned virtual inventory remains ownership-scoped. Hub logs, including device-filtered logs, remain readable regardless of device selection or bypass; the Read master still applies. Explicit scope=all inventory and existing administrative force-delete operations retain their documented broader scope. Its effect is independent of Developer Mode. Native attribute discovery contains reported current states, including their available types and values; unset or cleared attributes can be absent. An explicit missing-attribute read returns null with neverReported, and polling may time out instead of rejecting an unknown name. A command with waitFor can therefore execute before a mistyped attribute times out. Supported-command and argument validation still run before command execution. Attribute discovery is reported-state only on EVERY path (selected devices included): `attributes` in list/detail reads and `declaredAttributes` in details mode carry current states, and an attribute the driver declares but has never set is absent, not unsupported (`attributeCoverage.declarationsComplete: false` says so in-band). Attribute values keep the driver-declared type: an attribute whose native record carries `dataType: NUMBER` is a JSON number, every other value is a string, and the type is stable per attribute; the `hubitat://context` and `hubitat://context-summary` resources are served from one bulk hub read and carry string values without unit suffixes. Whole-population reads -- the two context resources and every `hub_list_devices` filter -- come from that single bulk read, never one native read per device; there is no per-device fallback, so a device the Devices page does not list is absent from those results. A Devices-page read that fails returns a structured retry error from `hub_list_devices` (no per-device fallback). In `format='detailed'`, a listed device whose own detail read fails stays in the list with `metadataUnavailable: true` and the response carries `partial: true`. Replace checks a bypass-only id against native metadata before any change; swap leaves that check to the hub's own swap review, which refuses an id it does not offer for swapping before anything changes.[[LEGACY]] The legacy custom-rule engine keeps its own selection-only device references; bypass does not extend to it.[[/LEGACY]]
 ''',
 
         hub_admin_write_radios: _radioGuideSection(),
@@ -12574,7 +12641,7 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 ### hub_restore_backup
 
 - `scope=source` (default) -- restore an app/driver/library/rule by `backupKey` (for deleted code use hub_create_*; deleted rules DO recreate).
-- App/driver/library source restores save over the version read with the undo capture; if the item changed in between, the hub refuses the save and nothing is restored. They report `undoAvailable=true` only after verifying the pre-restore file. Use the returned `preRestoreBackup` handle to undo. A save the hub does not confirm returns `outcome: "unknown"` with that handle: check the live source before retrying. A failed required pre-restore capture aborts before saving the source. Only a retry whose live source already matches the target backup may succeed without verified undo, with `undoAvailable=false` and a warning; do not rely on an older undo record for that restore.
+- App/driver/library source restores save over the version read with the undo capture; if the item changed in between, the hub refuses the save and nothing is restored. They report `undoAvailable=true` only after verifying the pre-restore file. Use the returned `preRestoreBackup` handle to undo. A save the hub does not confirm returns `outcomeUnknown: true` with that handle: check the live source before retrying. A failed required pre-restore capture aborts before saving the source. Only a retry whose live source already matches the target backup may succeed without verified undo, with `undoAvailable=false` and a warning; do not rely on an older undo record for that restore.
 - Native rule restore requires confirmed absence from the app inventory before recreating an unreadable rule. If the config read fails and absence cannot be confirmed, inspect the rule/inventory and retry when readable.
 - Native rule snapshots made before hub_set_rule edits contain the complete native state and typed settings. Restoring one to its existing rule keeps the rule ID and rebuilds deleted rows, expressions and variables, then runs the native lifecycle and verifies the recovered configuration. The restore first saves an undo snapshot; capture or validation failure stops before changing the rule.
 - To restore an edited copy, read the backup with hub_get_backup (or hub_read_file for its full JSON), save a separate unindexed File Manager JSON file with hub_write_file, then pass `sourceFile` instead of `backupKey`. This accepts complete `native-rule-edit-v1` snapshots for their existing original rule; `preserveRuleId` must be true or omitted. Already indexed files require their `backupKey`. The copy is read without changing or indexing it. No device substitution is performed: the caller edits the nativeExport payload and keeps its device references, typed settings and compiled configuration consistent. Target identity, referenced devices, structure and recovered state still undergo native verification. A missing device refuses restoration before mutation; inspect the saved configuration and fix the copy or edit the existing rule.
@@ -12787,12 +12854,13 @@ To read one attribute, take it from `attributes[]` by name; an absent entry mean
 
 ### hub_list_device_events
 - Higher limits (50+) may slow the hub; default limit applies otherwise.
-- When `limit` leaves out matching events, the result has `truncated: true` and `matchedCount` (all that matched). Raise `limit` (max 500), or read a shorter window with `since` and `until`.
+- When `limit` leaves out matching events, the result has `truncated: true` and `matchedCount` (all that matched). Raise `limit` (max 500), read a shorter window with `since` and `until`, or page.
+- Paging works in every mode: pass `cursor: ''` for the first page and each returned `nextCursor` for the next, with the other arguments unchanged; the last page has no `nextCursor`. `limit` is the page size and `matchedCount` counts every match; a paged read has no `truncated`, and `nextCursor` alone says more rows remain. A page that would not fit the response holds fewer rows, so follow `nextCursor` rather than counting rows; an event too large for a response alone has its text cut to 200 characters, and a `note` says so. Events that arrive after the first page are left out of the later pages; start again with `cursor: ''` to see them. A location page refuses to continue, saying to start again, when an event arrived at the first page's newest time or the hub's own events could be read on one page but not the other. Without `cursor` a large read, such as a week of location events, can be over the response size limit and return no rows, so page it.
 - With neither deviceId nor appId the call returns the location events and the hub's own events (the Logs page's Hub events: reboots, `lowMemory`, startup), newest first, each row tagged `kind: 'location'` or `kind: 'hub'`; `attribute: 'lowMemory'` finds low-memory restarts. A failed hub-events read keeps the location events and adds `hubEventsError`.
 
 - `attribute` filters by event name. For a device it is an attribute (e.g. `switch`); for location-level events it accepts one of `mode`, `hsmStatus`, `hsmAlert`, or `variable:<name>` for a hub variable.
 - `until` (same formats as `since`) ends the window inclusively, so `since` + `until` returns one bounded slice, e.g. what happened between 02:00 and 02:15. The response echoes it as `untilTimestamp`. `hoursBack` (default 24) always counts back from now, not from `until`: `until` without `since` cuts the window that starts `hoursBack` hours ago, and an `until` before that start is refused. For a slice further back, pass `since` + `until`.
-- Device event rows add `type` (e.g. `command`, `physical`, `digital`), `producedBy` (what caused the event: `{name, appId}` for an app or rule, `{name, deviceId}` for a device, or `{name}` alone such as `Unknown app`), and `triggered` (the app subscriptions the event fired: `[{name, appId, handler}]`) whenever the hub records them. Commands appear as `command-<name>` events (e.g. `attribute: 'command-on'`); their `producedBy` answers "why did this device turn on". A button's own `pushed` row lists the rule it fired in `triggered`, and the device that rule commanded carries that same `appId` in its `producedBy`. Button Controller rules are auto-named like `<button>: button 1 pushed`, so `name` is the app's label, not a description of the event.
+- Device event rows add `type` (e.g. `command`, `physical`, `digital`), `producedBy` (what caused the event: `{name, appId}` for an app or rule, `{name, deviceId}` for a device), and `triggered` (the app subscriptions the event fired: `[{name, appId, handler}]`; `handler` only when the hub names it) whenever the hub records them. When the hub's activity feed cannot be read, the causes come from the event page and `provenanceError` says why; that page names an app the hub no longer has without its `appId`. Commands appear as `command-<name>` events (e.g. `attribute: 'command-on'`); their `producedBy` answers "why did this device turn on". A button's own `pushed` row lists the rule it fired in `triggered`, and the device that rule commanded carries that same `appId` in its `producedBy`. Button Controller rules are auto-named like `<button>: button 1 pushed`, so `name` is the app's label, not a description of the event.
 
 ### hub_get_compatible_devices
 
@@ -13264,7 +13332,7 @@ The cloud relay can end a request while the hub keeps working. A 2026-07-28 clie
 
 - Make tool calls one at a time: wait for each call to return or fail before sending the next. Parallel calls are not supported: a read that overlaps a write may fail or describe the hub from before the change, and parallel writes are refused once the hub's write cap is full. A call that returned `in_progress` has returned: continuing it, or reading `hub_get_info` to check on it, is the next call. Split a large Rule Machine change batch.
 - The hub's per-app load limiter refuses an app's calls ("generates excessive hub load") once this app's busy time plus that of the app or device it calls (its own a second time when it calls itself) passes uptime x the hub's threshold. The server watches its own busy time and resets the hub's app runtime statistics before that point. When a call is refused anyway and the automatic reset is on, the statistics are reset and, once the reset answers, a refused read or retry-safe write is repeated once unless half the request's time budget is spent; any other write is not repeated, because it may have run some steps first -- check its target before calling it again. A device command the limiter drops can still report success, so the early reset is what protects device commands; read the device back to confirm. The reset clears the Logs > App Stats tab for every app, not only this one, and restarts every app's limiter count; Device Stats are not touched. The guard watches only this app's own total, so a busy app or device it calls can still trip the limiter first. The automatic reset can be turned off under Advanced settings ("Reset the hub's app runtime statistics automatically", default on) and only runs while the Write master is on. To reset the statistics by hand, use hub_delete_logs(mode='appRuntimeStats', confirm=true); it returns this app's App Stats row before and after.
-- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` while it runs and for about ten minutes after it finishes (up to 10 of the last 16 writes from all clients together, so newer writes by others can push it out sooner; a restart empties it; `accepted` means background work such as a package deploy was started, not finished), and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
+- A write that fails with no result body, or whose response is lost, may still be running on the hub or may already have finished. Wait about 15 seconds. Every write from a 2026-07-28 client shows in `recentWrites` in `hub_get_info` while it runs and for about ten minutes after it finishes (up to 10 of the last 16 writes from all clients together, so newer writes by others can push it out sooner; a restart empties it; `accepted` means background work such as a package deploy was started, not finished; a `finished_with_error` row with `outcomeUnknown: true` is a write the hub did not confirm, which may have landed), and an identical repeat while it is still active joins it instead of running it twice. Every write, from either protocol revision, leaves started and finished records in `hub_get_logs(mode="mcp", component="write")`, each carrying the tool's target, the JSON-RPC id you sent and the outcome (completed, failed, partial, accepted or unknown). A missing record does not prove the write never ran: read the target before repeating it, because repeating a finished write performs it again.
 '''
     ]
 }
@@ -13362,7 +13430,7 @@ Map _textChunk(String text, String key, int offset, int length) {
     }
     return chunk()
 }
-// An integer argument of a chunked read. Not private: hub_get_source calls it from inside a closure.
+// An integer argument, refused by name when out of range; absent gives defaultValue. Not private: hub_get_source calls it from inside a closure.
 int _intArg(v, String key, int defaultValue, int min, int max) {
     if (v == null) return defaultValue
     String t = (v instanceof Number || v instanceof CharSequence) ? v.toString().trim() : ""
@@ -13382,6 +13450,7 @@ int _intArg(v, String key, int defaultValue, int min, int max) {
     return t.toInteger()
 }
 def fullGuidePageChars() { defaultReadChunkChars() }
+
 
 // Page a guide payload so NO hub_get_tool_guide call can dead-end on the response-size guard: the
 // documented no-section call used to exceed the cap outright, and a size-guard envelope hands the

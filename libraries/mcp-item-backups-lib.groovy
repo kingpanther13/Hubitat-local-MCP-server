@@ -451,7 +451,8 @@ private Map _toolRestoreSourceBackup(args, Map live) {
             errorMsg = "Unexpected response shape from ${savePath}: ${parsed.toString().take(200)}"
         }
 
-        boolean unconfirmed = !success && (parsed == null || (parsed instanceof Map && parsed._unparseable))
+        // Only a JSON refusal is definite: any other reply, or a save at another id, may have changed the code.
+        boolean unconfirmed = !success && (!(parsed instanceof Map) || parsed._unparseable || parsed.success == true)
         if (isSelfRestore) _stashSelfRestore(success, success ? null : (errorMsg ?: "Restore failed -- the hub returned an error"), unconfirmed, source,
             success && parsed == null ? [assumed: true] + (currentVersion != null ? [status: "saving", startedVersion: currentVersion, appId: entry.id.toString()] : [:]) : [:])
 
@@ -519,7 +520,7 @@ private Map _restoreSaveFailed(entry, backupKey, error, boolean unconfirmed, und
                note: "Check the live source and confirm this backup is still available with hub_get_backup before retrying or restoring manually.",
                directDownload: "http://<HUB_IP>/local/${entry.fileName}"]
     if (unconfirmed) {
-        out.outcome = "unknown"
+        out.outcomeUnknown = true
         if (undoKey) {
             out.preRestoreBackup = undoKey
             out.note = "The source may have been restored. ${out.note} To put the previous source back, restore preRestoreBackup."

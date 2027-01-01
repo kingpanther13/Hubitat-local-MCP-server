@@ -1772,7 +1772,7 @@ class ToolDeviceConfigurationWriteSpec extends ToolSpecBase {
         when:
         def attribute = script._devicePublicAttributeValue('image', url)
         def line = script._listStateValue('image', url, toggle)
-        def row = script._mapBypassEventRow([name: 'image', value: url, descriptionText: "image is ${url}".toString(), date: 'd', isStateChange: true])
+        def row = script._mapBypassEventRow([name: 'image', value: url, descriptionText: "image is ${url}".toString(), date: 'd', isStateChange: true], [:])
         String shown = groovy.json.JsonOutput.toJson([attribute, line, row])
 
         then:

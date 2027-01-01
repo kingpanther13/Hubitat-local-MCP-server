@@ -1450,6 +1450,7 @@ def helperMethod() { return "ok" }
         result.success == false
         result.error.contains('Compilation error')
         result.note.contains('syntax errors')
+        !result.containsKey('outcomeUnknown')
     }
 
     @spock.lang.Unroll
@@ -1470,12 +1471,31 @@ def helperMethod() { return "ok" }
         result.note.startsWith('The update may or may not have landed')
         result.note.contains("hub_get_source(type='library', id=42)")
         result.note.contains('it was 1.')
+        result.outcomeUnknown == true
 
         where:
         label                 | answer                                             || shown
         'empty'               | null                                               || 'an empty answer'
         'not JSON'            | [_unparseable: true, message: 'a login page']      || 'a login page'
         'without a success key' | [id: 42]                                         || '[id:42]'
+    }
+
+    def "hub_update_library whose save throws is unknown and says to compare the version before retrying"() {
+        given:
+        enableWrite()
+        hubGet.register('/library/list/single/data/42') { params -> SAMPLE_RESPONSE_JSON }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> throw new RuntimeException('Read timed out') }
+
+        when:
+        def result = script.toolUpdateLibraryCode([libraryId: '42', source: SAMPLE_SOURCE, confirm: true])
+
+        then:
+        result.success == false
+        result.libraryId == '42'
+        result.error == 'Library update failed: Read timed out'
+        result.outcomeUnknown == true
+        result.note == "The update may or may not have landed. Compare the version with hub_get_source(type='library', id=42) before retrying; it was 1."
     }
 
     @spock.lang.Unroll
@@ -1493,6 +1513,7 @@ def helperMethod() { return "ok" }
         then:
         response.result.isError == true
         mcpDriver.parseInner(response).error.contains('did not confirm the library update')
+        mcpDriver.parseInner(response).outcomeUnknown == true
 
         where:
         useGateways << [true, false]

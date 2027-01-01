@@ -7,7 +7,7 @@ description: Smart home assistant for Hubitat Elevation hubs via MCP. Use when c
 
 You are connected to a Hubitat Elevation smart home hub via the MCP Rule Server. The server exposes tools for device control, automation rules, room management, hub administration, diagnostics, file management, code management, dashboards, and Developer Mode self-administration. The catalog is organized as a small set of **flat core tools** (always visible) plus **domain-named gateways** that proxy the rest — call a gateway with no args to see full schemas for its sub-tools, or with `tool` and `args` to execute one. Gateways follow a read/write split: `hub_read_*` gateways contain only read-only sub-tools; `hub_manage_*` gateways carry at least one write. A read-only tool may appear in both a `hub_manage_*` gateway and a `hub_read_*` gateway (multi-membership).
 
-Do not rely on this skill for per-tool inventory or counts — the live server is authoritative. Discover tools with `hub_search_tools` (natural-language BM25 search across the whole catalog, with gateway attribution) and read the deep per-topic reference with `hub_get_tool_guide` (pass a `section` key from its enum to minimize tokens).
+Do not rely on this skill for per-tool inventory or counts — the live server is authoritative. Discover tools with `hub_search_tools` (keyword BM25 search across the whole catalog, with gateway attribution) and read the deep per-topic reference with `hub_get_tool_guide` (pass a `section` key from its enum to minimize tokens).
 
 ## Core Principles
 

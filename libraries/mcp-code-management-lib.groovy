@@ -1366,6 +1366,10 @@ private String _codeCreateUnknownOutcomeNote(String type) {
     return "Whether the ${type} was saved is unknown. Check ${_codeListCall(type)} before retrying: a retry can create a duplicate at a new id.".toString()
 }
 
+private String _codeUpdateUnknownNote(String type, id, version) {
+    return "The update may or may not have landed. Compare the version with hub_get_source(type='${type}', id=${id}) before retrying; it was ${version}.".toString()
+}
+
 private String _hubMessageText(msg) {
     // The hub marks up the line number in a compile error (boom on line <span id='errorLine'>1</span>).
     return stripHtmlTags(msg?.toString())?.trim()
@@ -1385,7 +1389,7 @@ private Map _createCodeItem(String type, args) {
         parsed = hubInternalPostJson("/${type}/saveOrUpdateJson".toString(), groovy.json.JsonOutput.toJson([id: null, source: sourceCode, version: 1]))
     } catch (Exception e) {
         mcpLogError("hub-admin", "${label} save request failed", e)
-        return _codeCreateFailure(type, "${label} installation failed: ${e.message}".toString(), _codeCreateUnknownOutcomeNote(type))
+        return _codeCreateFailure(type, "${label} installation failed: ${e.message}".toString(), _codeCreateUnknownOutcomeNote(type)) + [outcomeUnknown: true]
     }
 
     if (parsed instanceof Map && parsed.success == false) {
@@ -1404,7 +1408,7 @@ private Map _createCodeItem(String type, args) {
         else if (parsed instanceof Map && parsed.success == true) detail = "success with no id"
         else if (parsed != null) detail = "an unrecognized response"
         mcpLog("warn", "hub-admin", "${label} create returned ${detail}")
-        return _codeCreateFailure(type, "${label} install unverified: hub returned ${detail}".toString(), _codeCreateUnknownOutcomeNote(type))
+        return _codeCreateFailure(type, "${label} install unverified: hub returned ${detail}".toString(), _codeCreateUnknownOutcomeNote(type)) + [outcomeUnknown: true]
     }
 
     mcpLog("info", "hub-admin", "${label} installed (ID: ${newItemId}, version: ${parsed.version}, mode: ${sourceMode})")
@@ -1467,6 +1471,7 @@ private Map _createDriversBulk(args) {
             } else {
                 entry.error = r.error ?: "Install failed"
                 if (r.note) entry.note = r.note
+                if (r.outcomeUnknown) entry.outcomeUnknown = true
                 if (r.lastBackup) entry.lastBackup = r.lastBackup
                 allSucceeded = false
             }
@@ -1488,6 +1493,7 @@ private Map _createDriversBulk(args) {
     ]
     // Some installed and some did not: the write changed the hub, so it is not a plain failure.
     if (successCount > 0 && !allSucceeded) out.partial = true
+    if (itemResults.any { it.outcomeUnknown == true }) out.outcomeUnknown = true
     return out
 }
 
@@ -1799,6 +1805,8 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
 
         def success = false
         def errorMsg = null
+        // Only a JSON refusal is definite: any other reply, or a save at another id, may have changed the code.
+        boolean unknown = !(parsed instanceof Map) || parsed._unparseable || parsed.success == true
 
         if (parsed instanceof Map) {
             success = parsed.success == true
@@ -1838,6 +1846,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                     stash.requestId = packageCorrelation.requestId
                     stash.packageRef = packageCorrelation.packageRef
                 }
+                if (!success && unknown) stash.outcomeUnknown = true
                 // A dropped (empty) response is the expected self-update signature, but the success
                 // is inferred, not hub-confirmed -- mark it so consumers can choose to re-verify, and
                 // record what the App Code row must pass for the save to count as landed.
@@ -1952,6 +1961,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 out.note = _concurrentSaveNote(type)
                 out.retryable = true
             }
+            if (unknown) out.putAll([outcomeUnknown: true, note: _codeUpdateUnknownNote(type, itemId, sentVersion)])
             return out
         }
     } catch (Exception e) {
@@ -1961,6 +1971,7 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
                 def stash = [
                     success: false,
                     error: "${type.capitalize()} update failed: ${e.message}",
+                    outcomeUnknown: true,
                     sourceMode: sourceMode,
                     importUrl: (args.importUrl ?: null),
                     sourceLength: sourceLen,
@@ -1979,6 +1990,8 @@ private Map toolUpdateItemCodeInner(String type, String idParam, args, Map packa
         return [
             success: false,
             error: "${type.capitalize()} update failed: ${e.message}",
+            outcomeUnknown: true,
+            note: _codeUpdateUnknownNote(type, itemId, sentVersion),
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
     }
@@ -2336,6 +2349,7 @@ def toolUpdateDriverCode(args) {
                 } else {
                     entry.error = r.error ?: "Update failed"
                     if (r.note) entry.note = r.note
+                    if (r.outcomeUnknown) entry.outcomeUnknown = true
                     if (r.retryable) entry.retryable = true
                     if (r.lastBackup) entry.lastBackup = r.lastBackup
                     if (r.conflict) {
@@ -2362,6 +2376,7 @@ def toolUpdateDriverCode(args) {
             lastBackup: formatTimestamp(state.lastBackupTimestamp)
         ]
         if (successCount > 0 && !allSucceeded) out.partial = true
+        if (itemResults.any { it.outcomeUnknown == true }) out.outcomeUnknown = true
         return out
     }
 
@@ -2588,7 +2603,7 @@ def toolUpdateLibraryCode(args) {
             String got = result == null ? "an empty answer" : result instanceof Map && result._unparseable ? result.message : result.toString().take(200)
             mcpLog("warn", "hub-admin", "Library ${libraryId} save was not confirmed: ${got}")
             return [success: false, libraryId: libraryId, error: "The hub did not confirm the library update: ${got}".toString(),
-                    note: "The update may or may not have landed. Compare the version with hub_get_source(type='library', id=${libraryId}) before retrying; it was ${sentVersion}.".toString()]
+                    outcomeUnknown: true, note: _codeUpdateUnknownNote("library", libraryId, sentVersion)]
         }
         if (result.success == false) {
             def msg = _hubMessageText(result?.message) ?: "Hub returned failure"
@@ -2618,7 +2633,8 @@ def toolUpdateLibraryCode(args) {
         return successResult
     } catch (Exception e) {
         mcpLogError("hub-admin", "Library update failed", e)
-        return [success: false, error: "Library update failed: ${e.message}"]
+        return [success: false, libraryId: libraryId, error: "Library update failed: ${e.message}", outcomeUnknown: true,
+                note: _codeUpdateUnknownNote("library", libraryId, sentVersion)]
     }
 }
 

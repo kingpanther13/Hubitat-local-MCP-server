@@ -1728,6 +1728,23 @@ class ToolDeviceBasicsSpec extends ToolSpecBase {
         result.results[1].command == 'on'
     }
 
+    def "a batch with an entry whose reply was lost carries outcomeUnknown at the top, so recentWrites shows it"() {
+        given:
+        script.metaClass.toolSendCommand = { d, c, p = null, w = null, cmds = null, t0 = null, st = true ->
+            d == '11' ? [success: false, outcomeUnknown: true, error: 'runmethod returned an empty/dropped response'] :
+                [success: false, error: 'refused']
+        }
+
+        when:
+        def lost = script._sendCommandBatch([[deviceId: '10', command: 'on'], [deviceId: '11', command: 'on']])
+        def refused = script._sendCommandBatch([[deviceId: '10', command: 'on']])
+
+        then:
+        lost.outcomeUnknown == true
+        script._writeOutcome(lost).outcome == 'unknown'
+        !refused.containsKey('outcomeUnknown')
+    }
+
     def "a batch where EVERY entry failed reports success false, listing every device"() {
         given: 'neither device exists'
         childDevicesList.clear()

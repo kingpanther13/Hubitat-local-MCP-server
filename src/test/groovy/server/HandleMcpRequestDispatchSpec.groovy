@@ -967,6 +967,7 @@ class HandleMcpRequestDispatchSpec extends ToolSpecBase {
         'hub_get_info'        | 'subsection'
         'hub_get_source'      | 'File Manager'
         'hub_get_hub_mesh'    | "cursor='' then nextCursor"
+        'hub_list_device_events' | "cursor:'' and follow nextCursor"
         'hub_set_rule'        | 'do NOT resend it'
         'hub_get_rule'        | "sections:['localVariables']"
         'hub_get_visual_rule' | 'Open the rule on the hub'

@@ -138,7 +138,7 @@ class GuideFirstSentenceSpec extends ToolSpecBase {
         then:
         !description.contains('Supplement only')
         !description.contains("when a tool's own description and parameter descriptions are not enough")
-        description.contains("Read a write tool's section before calling that tool")
+        description.contains("Read a write tool's section before calling it")
         description.contains('acknowledgment key')
     }
 
