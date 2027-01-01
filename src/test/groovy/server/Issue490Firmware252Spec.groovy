@@ -1603,15 +1603,21 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         def up = [:]
         script.metaClass._fetchBytesFromUrl = { String url, long cap -> ([0x1f, 0x8b, 8, 0] as byte[]) }
         script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> up.path = path; up.fileName = fileName; [success: true] }
-        hubGet.register('/hub2/restoreFullLocalBackup') { p -> '{"success":true}' }
+        def sent = null
+        hubGet.register('/hub2/restoreFullLocalBackup') { p -> sent = p; '{"success":true}' }
 
         when:
-        def r = script.toolRestoreItemBackup([scope: 'hub_uploaded', backupUrl: 'https://host/x/full_backup.tar.gz?dl=1', confirm: true])
+        def r = script.toolRestoreItemBackup([scope: 'hub_uploaded', backupUrl: 'https://host/x/full_backup.tar.gz?dl=1', confirm: true,
+                                              fullRestore: [restoreZwave: true, restoreFiles: true]])
 
         then:
         r.success == true
         r.type == 'hub-full'
         up == [path: '/hub2/uploadFullLocalBackup', fileName: 'full_backup.tar.gz']
+        r.restored == [database: true, zigbee: false, zwave: true, files: true]
+
+        and: 'no fileName, which would restore a backup saved on the hub instead'
+        sent.findAll { it.key != 't' } == [suppressZWaveFirmwareMismatchHubNewer: false, restoreZb: false, restoreZw: true, restoreFiles: true, deleteExistingFiles: false]
         !hubGet.calls.any { it.path == '/hub2/restoreUploadedBackup' }
     }
 

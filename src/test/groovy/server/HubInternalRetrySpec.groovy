@@ -594,6 +594,27 @@ class HubInternalRetrySpec extends ToolSpecBase {
         seen.query == [deviceTypeId: '500', deviceLabel: 'Garage Bridge']
     }
 
+    def "a JSON POST without a body sends its query, also on the retry after a refused login"() {
+        given:
+        enableHubSecurity()
+        seedCachedCookie('JSESSIONID=stale')
+        List<Map> seen = []
+        httpPostHandler = { Map params, Closure cb ->
+            if (params.path == '/login') return cb.call([headers: ['Set-Cookie': 'JSESSIONID=fresh; Path=/']])
+            seen << params
+            if (seen.size() == 1) throw new FakeHttpException(401)
+            cb.call([status: 200, data: '{"success":true}'])
+        }
+
+        when:
+        def out = script.hubInternalPostJson('/hub2/createLocalBackup', null, 57, false, [full: true])
+
+        then:
+        out == [success: true]
+        seen.size() == 2
+        seen.every { it.path == '/hub2/createLocalBackup' && it.query == [full: true] && it.timeout == 57 && it.body == null }
+    }
+
     def "an already-encoded path rides uri, which the platform client takes as is, not path, which it encodes again"() {
         given:
         Map seen = null

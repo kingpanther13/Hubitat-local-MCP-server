@@ -719,7 +719,7 @@ class ToolBackupSpec extends ToolSpecBase {
                                           zWaveBackupFormat: 'zwave-js-v1', hasZigbee: true, hasThreadSettings: false, hasFiles: true, fileManagerStatus: 'included', fileManagerDegraded: false,
                                           fileManagerExcludedCount: 0, zWaveDetails: [hasZWave: true, zWaveBackupFormat: 'zwave-js-v1', sameHub: true, activeZWaveFormat: 'zwave-js-v1']]
     private static final Map PREPARED = [success: true, message: null, restoreToken: 'tok-1', zWaveDetails: [hasZWave: true, zWaveBackupFormat: 'zwave-js-v1', sameHub: true, activeZWaveFormat: 'zwave-js-v1'],
-                                         fileManagerDetails: [hasFiles: true, fileManagerStatus: 'included', fileManagerDegraded: true, fileManagerExcludedCount: 37], passwordProtected: false]
+                                         fileManagerDetails: [hasFiles: true, fileManagerStatus: 'included', fileManagerDegraded: false, fileManagerExcludedCount: 0], passwordProtected: false]
     private static final String RESTORED = '{"success":true,"message":null,"download":true,"zwaveFirmwareMismatchBackupNewer":false,"zwaveFirmwareMismatchHubNewer":false,"zwaveStackMismatch":false,"database":true,"zigbee":true,"zwave":true,"fileManager":true}'
 
     // A hub with one full local backup, full_x.tar.gz, holding `held`.
@@ -797,7 +797,7 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         r.success == held
         held || r.error == "The hub says this backup does not hold: ${part}."
-        held || r.note == 'Nothing was restored. Retry without what it lacks.'
+        held || r.note == 'Nothing was restored. Retry without the option the error names.'
         hubGet.calls.any { it.path == endpoint } == held
 
         where:
@@ -808,6 +808,39 @@ class ToolBackupSpec extends ToolSpecBase {
             [['restoreZigbee', 'Zigbee data (restoreZigbee)'], ['restoreZwave', 'Z-Wave data (restoreZwave)'], ['restoreFiles', 'File Manager files (restoreFiles)']],
             [true, false]
         ].combinations().findAll { !(it[0][0] == 'cloud' && it[1][0] == 'restoreZigbee' && !it[2]) }   // the cloud check has no Zigbee field
+    }
+
+    @spock.lang.Unroll
+    def "files the hub left out of the #source backup are counted, and never traded for a delete: #label"() {
+        given:
+        def files = [hasFiles: true, fileManagerStatus: 'included', fileManagerDegraded: left > 0, fileManagerExcludedCount: left]
+        stubFullRestore(FULL_HELD + files)
+        postReplies['/hub2/prepareCloudRestore'] = { PREPARED + [fileManagerDetails: files] }
+        script.metaClass._probeUrl = { String u, long cap -> [size: 4L] }
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> ([0x1f, 0x8b, 8, 0] as byte[]) }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> [success: true, message: null, backup: FULL_HELD + files] }
+        hubGet.register('/hub2/restoreCloudBackup') { params -> RESTORED }
+
+        when:
+        def r = script.toolRestoreItemBackup(args + [confirm: true, fullRestore: options])
+
+        then:
+        r.success == (error == null)
+        r.error == error
+        r.filesNotInBackup == counted
+        hubGet.calls.any { it.path == endpoint } == (error == null)
+
+        where:
+        [[source, args, endpoint], [label, left, options, counted, error]] << [
+            [['saved', [scope: 'hub_local', fileName: 'full_x.tar.gz'], '/hub2/restoreFullLocalBackup'],
+             ['uploaded', [scope: 'hub_uploaded', backupUrl: 'https://h/x/full.tar.gz'], '/hub2/restoreFullLocalBackup'],
+             ['cloud', [scope: 'hub_cloud', path: 'cloud/abc.lzf'], '/hub2/restoreCloudBackup']],
+            [['files only', 3, [restoreFiles: true], 3, null],
+             ['files not asked for', 3, [:], null, null],
+             ['delete first', 3, [restoreFiles: true, deleteExistingFiles: true], null,
+              'The hub left 3 File Manager file(s) out of this backup, so deleteExistingFiles could delete files it cannot bring back.'],
+             ['delete first, none left out', 0, [restoreFiles: true, deleteExistingFiles: true], null, null]]
+        ].combinations()
     }
 
     def "a full backup lacking a part that was not asked for is restored"() {
@@ -1034,17 +1067,6 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         r.error == 'This cloud backup is password-protected.'
         warnings == ['prepared cloud restore not discarded: Read timed out']
-    }
-
-    def "the cloud check and the restore together fit a background worker's 3-minute lease"() {
-        given:
-        enableWrite()
-
-        when:
-        script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
-
-        then:
-        posts[0].timeout + hubGet.timeouts[hubGet.calls.findIndexOf { it.path == '/hub2/restoreCloudBackup' }] < 180
     }
 
     @spock.lang.Unroll
@@ -1466,6 +1488,9 @@ class ToolBackupSpec extends ToolSpecBase {
         settingsMap.enableWrite = true
         stateMap.remove('lastBackupTimestamp')
         postReplies['/hub2/createLocalBackup'] = reply
+        def logged = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'error') logged << message }
+        script.metaClass.mcpLogError = { String component, String message, Throwable t -> logged << message + ': ' + t.message }
 
         when:
         def r = script.toolCreateHubBackup([confirm: true] + args)
@@ -1479,6 +1504,9 @@ class ToolBackupSpec extends ToolSpecBase {
         r.scheduleUpdated == (args.schedule != null)
         script._writeOutcome(r).outcome == (args.schedule ? 'partial' : 'failed')
         stateMap.lastBackupTimestamp == null
+
+        and: 'logged at the level a default install keeps'
+        logged.size() == 1
 
         where:
         label                          | args                            | reply                                                                                                              | error

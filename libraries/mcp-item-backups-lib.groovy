@@ -759,7 +759,7 @@ def toolCreateHubBackup(args) {
         }
         if (r.success != true) {
             String error = (r.message ?: "The hub did not report success.").toString()
-            mcpLog("warn", "hub-admin", "hub backup refused: ${error}")
+            mcpLog("error", "hub-admin", "hub backup refused: ${error}")
             return refused + [error: error]
         }
         def backupTime = now()
@@ -1218,8 +1218,8 @@ private Map _restoreUploadedFullBackup(byte[] bytes, String fileName, Map opts) 
                 note: "Nothing was restored."]
     }
     String missing = _partsNotInBackup(opts, up.backup)
-    if (missing) return failed + [error: missing, note: "Nothing was restored. Retry without what it lacks."]
-    return _sendRestore("/hub2/restoreFullLocalBackup", "hub-full", "hub_uploaded", [:], opts)
+    if (missing) return failed + [error: missing, note: "Nothing was restored. Retry without the option the error names."]
+    return _sendRestore("/hub2/restoreFullLocalBackup", "hub-full", "hub_uploaded", [:], opts, up.backup)
 }
 
 // Why the parts asked for cannot be restored, or null. Asked for a part the backup lacks, the hub replaces the
@@ -1230,12 +1230,19 @@ private String _partsNotInBackup(Map opts, held) {
     if (opts.restoreZigbee && held.hasZigbee == false) missing << "Zigbee data (restoreZigbee)"
     if (opts.restoreZwave && held.zWaveDetails?.hasZWave == false) missing << "Z-Wave data (restoreZwave)"
     if (opts.restoreFiles && held.hasFiles == false) missing << "File Manager files (restoreFiles)"
-    return missing ? "The hub says this backup does not hold: ${missing.join(', ')}.".toString() : null
+    if (missing) return "The hub says this backup does not hold: ${missing.join(', ')}.".toString()
+    int left = _filesLeftOut(held)
+    return (opts.deleteExistingFiles && left > 0) ? "The hub left ${left} File Manager file(s) out of this backup, so deleteExistingFiles could delete files it cannot bring back.".toString() : null
+}
+
+// File Manager files the hub left out of a backup to keep it within its 100 MiB limit.
+private int _filesLeftOut(held) {
+    return (held instanceof Map && held.fileManagerDegraded == true) ? ((held.fileManagerExcludedCount ?: 0) as int) : 0
 }
 
 // Sends a restore request and reads the hub's answer; the hub reboots on success. `opts` adds the restore choices of
 // a full or cloud restore. The hub's own part flags are never passed on: they can be left over from an earlier restore.
-private Map _sendRestore(String path, String type, String location, Map query, Map opts = null) {
+private Map _sendRestore(String path, String type, String location, Map query, Map opts = null, held = null) {
     return { wrapped ->
         Map failed = [success: false, type: type, location: location,
                       note: "The hub's message says what was restored if it names a part. A restore can fail after the database was replaced, and the hub then reboots: check the hub before retrying."]
@@ -1254,6 +1261,7 @@ private Map _sendRestore(String path, String type, String location, Map query, M
         if (r.success == true) {
             return [success: true, type: type, location: location] +
                    (opts == null ? [:] : [restored: [database: true, zigbee: opts.restoreZigbee, zwave: opts.restoreZwave, files: opts.restoreFiles]]) +
+                   (opts?.restoreFiles && _filesLeftOut(held) ? [filesNotInBackup: _filesLeftOut(held)] : [:]) +
                    [message: "Restore accepted — the hub is rebooting now and will be unreachable for several minutes.",
                     note: "Re-check hub reachability after the reboot."]
         }
@@ -1288,8 +1296,8 @@ private Map _restoreLocalFullBackup(String fileName, Map opts) {
                 note: "Nothing was restored. Check the name with hub_list_backups(scope='hub_local')."]
     }
     String missing = _partsNotInBackup(opts, saved.backup)
-    if (missing) return failed + [error: missing, note: "Nothing was restored. Retry without what it lacks."]
-    return _sendRestore("/hub2/restoreFullLocalBackup", "hub-full", "hub_local", [fileName: fileName], opts)
+    if (missing) return failed + [error: missing, note: "Nothing was restored. Retry without the option the error names."]
+    return _sendRestore("/hub2/restoreFullLocalBackup", "hub-full", "hub_local", [fileName: fileName], opts, saved.backup)
 }
 
 // Cloud restore as the hub's page runs it: prepare (the hub checks the backup and answers a one-time token), then restore.
@@ -1304,18 +1312,19 @@ private Map _restoreCloudBackup(String cloudPath, String password, Map opts) {
         String error = null
         String next = "Check the path with hub_list_backups(scope='hub_cloud')."
         boolean locked = prep instanceof Map && prep.passwordProtected == true
+        Map held = (prep instanceof Map) ? (prep.fileManagerDetails ?: [:]) + [zWaveDetails: prep.zWaveDetails] : [:]
         if (!(prep instanceof Map) || prep.success != true || !prep.restoreToken) {
             error = ((prep instanceof Map) ? prep.message : null) ?: "The hub did not check the cloud backup."
         } else if (locked && !password) {
             error = "This cloud backup is password-protected."
             next = "Retry with cloudBackupPassword."
         } else {
-            error = _partsNotInBackup(opts, [zWaveDetails: prep.zWaveDetails, hasFiles: prep.fileManagerDetails?.hasFiles])
-            next = "Retry without what it lacks."
+            error = _partsNotInBackup(opts, held)
+            next = "Retry without the option the error names."
         }
         if (error == null) {
             return _sendRestore("/hub2/restoreCloudBackup", "hub-db", "hub_cloud",
-                                [fileName: cloudPath, restorePassword: locked ? password : "", restoreToken: prep.restoreToken], opts)
+                                [fileName: cloudPath, restorePassword: locked ? password : "", restoreToken: prep.restoreToken], opts, held)
         }
         if (prep instanceof Map && prep.restoreToken) {
             try { hubInternalPostJson("/hub2/discardPreparedCloudRestore", null, 30, false, [restoreToken: prep.restoreToken]) }

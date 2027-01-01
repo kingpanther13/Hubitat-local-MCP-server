@@ -14833,6 +14833,13 @@ def updated() {}
             unknown = self.client.call_tool_failure("hub_manage_backup", {"tool": "hub_restore_backup", "args": {**location, "confirm": True}})
             assert error in str(unknown.get("error")) and "Nothing was restored" in str(unknown.get("note")) \
                 and "restored" not in unknown and "restoredParts" not in unknown, f"restore of an unknown backup: {unknown}"
+        # Only a hub that reports no full local backups may be asked: any other would make one.
+        if (loc.get("schedule") or {}).get("hasFullLocalBackup") is False:
+            refused = self.client.call_tool_failure("hub_create_backup", {"full": True, "confirm": True})
+            assert "not available on this hub" in str(refused.get("error")) and "Nothing was backed up" in str(refused.get("note")), \
+                f"full backup without the subscription: {refused}"
+        else:
+            print("    [E2E-GAP] this hub does not report hasFullLocalBackup=false; the full backup refusal was not exercised.")
         # Only a hub that reports no cloud entitlement may be asked: any other would start an upload.
         if (loc.get("schedule") or {}).get("hasCloudBackupEntitlements") is False:
             refused = self.client.call_tool_failure("hub_create_backup", {"cloud": True, "confirm": True})
