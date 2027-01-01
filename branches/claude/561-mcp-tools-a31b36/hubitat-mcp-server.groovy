@@ -11685,7 +11685,9 @@ private Map _mapBypassEventRow(evt, Map feed) {
             isStateChange: evt.isStateChange
         ]
         if (evt.type != null) row.type = evt.type
-        Map cause = evt.id != null ? _activityFeedEvent(feed, evt.id.toString()) : null
+        Long atMs = null
+        try { atMs = Date.parse("yyyy-MM-dd'T'HH:mm:ss.SSSZ", evt.date?.toString()).time } catch (Exception ignored) { }
+        Map cause = evt.id != null ? _activityFeedEvent(feed, evt.id.toString(), atMs) : null
         if (cause == null) {
             def p = _parseEventProducer(evt.producedBy)
             def t = _parseEventTriggered(evt.triggered)
@@ -11755,9 +11757,10 @@ private Map _eventParty(Map p) {
         return entry
     }.call(null)
 }
-private Map _activityFeedEvent(Map feed, String id) {
+private Map _activityFeedEvent(Map feed, String id, Long atMs = null) {
     return { wrapped ->
-        while (feed.more != false && !feed.byId.containsKey(id)) {
+        while (feed.more != false && !feed.byId.containsKey(id) &&
+               !(atMs != null && feed.next?.before instanceof Number && ((Number) feed.next.before).longValue() < atMs)) {
             boolean parsing = false
             try {
                 def txt = hubInternalGet('/activity/events', [device: feed.deviceId.toString(), attributes: 'all'] + (feed.next ?: [:]))
