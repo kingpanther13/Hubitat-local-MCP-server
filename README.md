@@ -324,7 +324,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_source` | Get Groovy source code for an app, driver, or library (`type`: "app", "driver", "library"; `id`). Supports chunked reading via `offset`/`length`. |
 | `hub_list_libraries` | List all installed Groovy libraries (id, name, namespace, version, last save time, and the apps and drivers that use each) |
 | `hub_list_bundles` | List installed code bundles — the Bundles page, distinct from Libraries Code (id, name, namespace, contents) |
-| `hub_list_backups` | List auto-created source code backups |
+| `hub_list_backups` | List auto-created code and rule backups, and the hub's own backups |
 | `hub_get_backup` | Get source from a backup |
 | `hub_get_app_config` | Read an installed app's configuration page (Rule Machine, Room Lighting, Basic Rules, HPM, etc.) — sections, inputs, values, and the pages it links to (`page.hrefs`); read a linked page with `pageName`; `includeStatus=true` adds the app's state, event subscriptions and scheduled jobs. Read-only. Read master. |
 | `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps and drivers with heIDs, bundles, files). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; when a code registry cannot be read the list still returns and `drift` holds `success: false` with the error). Read master. |

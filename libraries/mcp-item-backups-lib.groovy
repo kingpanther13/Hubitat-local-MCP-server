@@ -573,7 +573,7 @@ private _settleEarlierUndo(Map held, String action) {
     }.call(null)
 }
 
-// The live code (source, version) a restore replaces, or [error: why it could not be read]; empty for a
+// The live code (source, version) a restore replaces, or [error: the exception that stopped the read]; empty for a
 // rule or an unknown key. Called from toolRestoreItemBackup before the backup lock, so it runs with few
 // frames on the stack: right after a library save the hub reloads this app, and the same read made
 // deeper overflowed the small thread stack.
@@ -739,6 +739,7 @@ def toolCreateHubBackup(args) {
         // it cannot require a pre-existing recent one (no requireDestructiveConfirm). Confirm for the
         // create path was already validated above (before any schedule write).
         def settingsDone = [scheduleUpdated: scheduleUpdated] + (networkResult ? [networkBackup: networkResult.networkBackup] : [:])
+        boolean settingsSaved = scheduleUpdated || networkResult?.settingsSaved == true
         if (args.mock == true) {
             // Test-hub lever (maintainer-directed): stamp ONLY the destructive-confirm gate record
             // without performing any real backup -- the hub backup is a heavy operation the platform's
@@ -762,7 +763,7 @@ def toolCreateHubBackup(args) {
         mcpLog("info", "hub-admin", "Creating hub backup (async trigger; the backup file is never downloaded through this app)...")
 
         try {
-            if (args.full == true) return _createFullLocalBackup(settingsDone)
+            if (args.full == true) return _createFullLocalBackup(settingsDone, settingsSaved)
             // GET /hub/backupDB?fileName=latest makes the hub create a backup and stream the .lzf back.
             def waited = _awaitLocalBackup("database", [path: "/hub/backupDB", query: [fileName: "latest"], timeout: 300])
             boolean statusUnreadable = waited.unreadable == true
@@ -799,7 +800,7 @@ def toolCreateHubBackup(args) {
             ]
         } catch (Exception e) {
             mcpLogError("hub-admin", "Hub backup FAILED", e)
-            return settingsDone + [
+            return settingsDone + (settingsSaved ? [partial: true] : [:]) + [
                 success: false,
                 error: "Backup failed: ${e.message}",
                 note: "The backup could not be created. Do not run destructive tools until a backup exists. " +
@@ -877,11 +878,11 @@ def backupResponseSink(response, data) {
     // The async /hub/backupDB response is the one place a rejected backup request surfaces. It
     // can arrive after toolCreateHubBackup returns, so a finished new entry in the hub's backup list
     // confirms a backup, never this. A non-2xx is logged loudly, and a 5xx marks its request refused
-    // for _awaitLocalBackup.
+    // for _awaitLocalBackup, which reads the mark for a full backup only: that refusal raises an alert.
     try {
         def st = response?.status
         if (st != null && !(st >= 200 && st < 300)) {
-            mcpLog("warn", "hub-admin", "Hub backup async request returned non-2xx status=${st}; the backup may have been rejected -- verify before relying on it")
+            mcpLog("error", "hub-admin", "Hub backup async request returned non-2xx status=${st}; the backup may have been rejected -- verify before relying on it")
             if (st >= 500 && data?.at != null) BACKUP_REFUSED_AT = data.at as Long
         } else {
             mcpLog("debug", "hub-admin", "backup async response status=${st}")
@@ -1115,8 +1116,8 @@ private Map _applyNetworkBackup(Map spec, boolean test, Map cur) {
 // minutes later. So the request is asynchronous and the backup is confirmed from the hub's list.
 // Only a NEWER entry proves a backup. An idle statusJson does not: it reads the same before the
 // backup starts and after one that failed. The entry is listed while the hub is still writing the
-// file, so a local backup in progress is waited for; a cloud upload is not, because Hub Protect
-// holds it for minutes after the .lzf is written (issue #361).
+// file, so a local backup in progress is waited for. During a cloud upload it is not: Hub Protect
+// keeps backupInProgress true for minutes after the .lzf is written (issue #361).
 private Map _awaitLocalBackup(String kind, Map request) {
     return { wrapped ->
         Long pre = _latestLocalHubBackupEpoch(kind)
@@ -1149,12 +1150,12 @@ private Map _awaitLocalBackup(String kind, Map request) {
 // Full local backup (.tar.gz: database, File Manager files up to 100 MiB, and the data of radios that are on):
 // GET /hub2/createFullLocalBackup, the create-and-download request the 2.5.2 UI sends on the LAN
 // (/hub2/createLocalBackup?full=true is the Remote Admin form and 404s locally).
-private Map _createFullLocalBackup(Map settingsDone) {
+private Map _createFullLocalBackup(Map settingsDone, boolean settingsSaved) {
     def waited = _awaitLocalBackup("full", [path: "/hub2/createFullLocalBackup", timeout: 600])
     def out = [full: true] + settingsDone
     if (waited.refusal) {
-        return out + [success: false, confirmed: false, error: "The hub refused the full backup: ${waited.refusal}".toString(),
-                note: "No full backup was made and the 24h destructive-confirm gate was not stamped. If the hub is short of disk space, delete File Manager files you no longer need, then retry. hub_list_files' freeSpace is File Manager's own allowance, not the disk space the hub means here."]
+        return out + (settingsSaved ? [partial: true] : [:]) + [success: false, confirmed: false, error: "The hub refused the full backup: ${waited.refusal}".toString(),
+                note: "No full backup was made and the 24h destructive-confirm gate was not stamped. If the hub is short of disk space, delete File Manager files you no longer need, then retry. hub_list_files' freeSpaceBytes is File Manager's own allowance, not the disk space the hub means here."]
     }
     if (!waited.confirmed) {
         mcpLog("warn", "hub-admin", "Full backup triggered but completion was NOT confirmed within ${waited.seconds}s${waited.unreadable ? ' (statusJson was unreadable)' : ''}; destructive-confirm gate left unsatisfied")
@@ -1404,7 +1405,7 @@ private Map _restoreRequestFailed(String type, String location, Exception e) {
 }
 
 // A full backup on this hub: the UI can only download and re-upload it, so do exactly that. The
-// listed size ("7 MB", whole megabytes) is checked first; the cap after the download catches rounding.
+// listed size ("7 MB", whole megabytes) is checked first; the download's own size catches rounding.
 private Map _restoreLocalFullBackup(String fileName, Map opts) {
     def listed = _localBackupSize(fileName)
     if (listed.size == null) {
@@ -1420,6 +1421,10 @@ private Map _restoreLocalFullBackup(String fileName, Map opts) {
         got = hubInternalBytes("GET", "/hub2/downloadLocalBackup", [fileName: fileName])
     } catch (Exception e) {
         return [success: false, type: "hub-full", location: "hub_local", error: "Could not read the full backup '${fileName}': ${e.message}", note: "Nothing was restored."]
+    }
+    if (got.oversize) {
+        return [success: false, type: "hub-full", location: "hub_local", error: "The full backup was not read: ${got.error}.",
+                note: "Restore a large full backup from Settings > Backup and Restore in the Hubitat web UI (it accepts up to 150 MB). Nothing was restored."]
     }
     byte[] bytes = got.bytes
     if (!bytes || bytes.length == 0) {

@@ -1335,6 +1335,44 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     }
 
     @spock.lang.Unroll
+    def "a full backup the hub refuses after #label is logged as #outcome"() {
+        given:
+        backupStubs()
+        hubGet.register('/hub2/localBackups') { p -> '[]' }
+        hubGet.register('/hub/alertsJson') { p -> DISK_ALERT }
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [success: true] }
+        asyncHook = { args -> script.backupResponseSink([status: 500], args[2]) }
+
+        when:
+        def r = script.toolCreateHubBackup([full: true, confirm: true] + settings)
+
+        then:
+        r.success == false
+        r.error.startsWith('The hub refused the full backup')
+        r.partial == (outcome == 'partial' ? true : null)
+        script._writeOutcome(r).outcome == outcome
+
+        where:
+        label                            | settings                                  | outcome
+        'the schedule was saved'         | [schedule: [hour: 3]]                     | 'partial'
+        'the share settings were saved'  | [networkBackup: [networkPath: '//n/b']]   | 'partial'
+        'the share was only tested'      | [testNetworkBackup: true]                 | 'failed'
+        'no settings'                    | [:]                                       | 'failed'
+    }
+
+    def "a refused backup request is logged where a default log level keeps it"() {
+        given:
+        def levels = []
+        script.metaClass.mcpLog = { String level, String component, String msg -> levels << level }
+
+        when:
+        script.backupResponseSink([status: 500], [at: 1L])
+
+        then:
+        levels == ['error']
+    }
+
+    @spock.lang.Unroll
     def "a full backup stays unknown when #label"() {
         given: 'an alert list, and the hub answering this request or an earlier one'
         backupStubs()
@@ -1382,6 +1420,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.scheduleUpdated == false
+        script._writeOutcome(r).outcome == 'failed'
         r.error.contains('no cookie')
     }
 
@@ -1608,6 +1647,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.error.contains('no async')
         r.scheduleUpdated == true
         r.networkBackup.networkPath == '//n/b'
+        script._writeOutcome(r).outcome == 'partial'
     }
 
     def "a networkBackup text field of another type is refused before any hub call"() {

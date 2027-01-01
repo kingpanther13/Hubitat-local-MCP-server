@@ -769,6 +769,25 @@ class ToolBackupSpec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub2/restoreLocalBackup' }
     }
 
+    def "a full backup listed at 16 MB but larger on download points to the web UI"() {
+        given:
+        enableWrite()
+        hubGet.register('/hub2/localBackups') { params -> '[{"name":"full_x.tar.gz","fullBackup":true,"fileSize":"16 MB"}]' }
+        def seen = stubFullRestore()
+        script.metaClass.hubInternalBytes = { String method, String path, Map query = null, Map form = null, int t = 300 ->
+            [status: 200, bytes: null, oversize: true, error: 'it is 16.3 MB, over the 16 MB in-app limit']
+        }
+
+        when:
+        def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'full_x.tar.gz', confirm: true])
+
+        then:
+        r.success == false
+        r.error == 'The full backup was not read: it is 16.3 MB, over the 16 MB in-app limit.'
+        r.note.contains('Hubitat web UI')
+        seen.upload == null
+    }
+
     @spock.lang.Unroll
     def "scope=hub_local full-backup check: #label"() {
         given:
