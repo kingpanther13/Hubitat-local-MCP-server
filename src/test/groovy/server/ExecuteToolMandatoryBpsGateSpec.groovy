@@ -100,6 +100,14 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
         'hub_delete_logs'    | [mode: 'mcp']                            || 'performance_diagnostics'
         'hub_delete_bundle'  | [bundleId: '9', confirm: true]           || 'bundles'
         'hub_call_device_command' | [deviceId: '99999', command: 'on']  || 'hub_admin_write_devices'
+        'hub_set_variable'     | [name: 'v', value: '1']                || 'variables'
+        'hub_create_variable'  | [name: 'v', type: 'string', value: 'x'] || 'variables'
+        'hub_delete_variable'  | [name: 'v', confirm: true]             || 'variables'
+        'hub_create_connector' | [name: 'v']                            || 'variables'
+        'hub_delete_connector' | [name: 'v', confirm: true]             || 'variables'
+        'hub_manage_mode'      | [action: 'create', name: 'Party']      || 'hub_admin_write_system'
+        'hub_set_mode_manager' | [args: [:]]                            || 'hub_admin_write_system'
+        'hub_update_hub_mesh'  | [enabled: true]                        || 'hub_admin_write_system'
     }
 
     def "the calling tool's section key passes; another section's key is refused -- #tool"() {
@@ -408,7 +416,7 @@ class ExecuteToolMandatoryBpsGateSpec extends ToolSpecBase {
 
         when:
         def result = script.executeTool("hub_manage_variables",
-            [tool: "hub_create_variable", args: [name: "x", bestPracticeKey: key('best_practice_reference')]])
+            [tool: "hub_create_variable", args: [name: "x", bestPracticeKey: key('variables')]])
 
         then:
         noExceptionThrown()

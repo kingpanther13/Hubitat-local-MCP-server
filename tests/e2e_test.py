@@ -2847,6 +2847,23 @@ class TestRunner:
         rooms = next((e for e in entries if e.get("name") == "hub_list_rooms"), None)
         assert rooms is not None, "hub_list_rooms not found in catalog"
         assert rooms["title"] == "List Rooms", f"hub_list_rooms catalog title unexpected: {rooms['title']!r}"
+        # Inner args that are not an object are refused by name instead of running the tool with no arguments.
+        try:
+            self.client.call_tool("hub_read_rooms", {"tool": "hub_list_rooms", "args": [1]})
+            raise AssertionError("hub_read_rooms(args=[1]) should be refused (-32602)")
+        except McpError as e:
+            assert (e.rpc_error or {}).get("code") == -32602, f"args=[1] should be a -32602 refusal: {e}"
+            assert "Gateway arg 'args' must be a JSON object of the tool's arguments; got an array." in str(e), \
+                f"wrong refusal for args=[1]: {e}"
+        # A catalog call (no tool) ignores args, but a String args that is not a JSON object is still refused.
+        try:
+            self.client.call_tool("hub_read_rooms", {"args": "[1]"})
+            raise AssertionError("hub_read_rooms(args='[1]') catalog call should be refused (-32602)")
+        except McpError as e:
+            assert (e.rpc_error or {}).get("code") == -32602, f"args='[1]' should be a -32602 refusal: {e}"
+            assert "Gateway arg 'args' was a String that parsed to a JSON Array, not a JSON object." in str(e), \
+                f"wrong refusal for a catalog call with args='[1]': {e}"
+        assert self.client.call_tool("hub_read_rooms", {}) == catalog, "the catalog changed after the refused call"
 
     @test("infrastructure")
     def test_gateway_route_map_covers_every_gateway_sub_tool(self) -> None:
@@ -3062,6 +3079,8 @@ class TestRunner:
         # Raise the ceiling if the real catalog ever grows past it.
         assert total <= 120, \
             f"totalToolsSearched={total} looks inflated by multi-gateway duplicate rows"
+        # A bad argument is refused; the other argument checks are in ToolSearchToolsSpec.
+        self._expect_tool_refusal("hub_search_tools", {"query": 42}, "query must be a string")
 
     @test("infrastructure")
     def test_health_endpoint(self) -> None:
@@ -3289,11 +3308,11 @@ class TestRunner:
                 refused = _tool_error_payload(exc)
             else:
                 raise AssertionError(f"supplied zero must fail with isError: {supplied_id!r} -> {refused}")
-            # Bypass ON reaches native metadata; OFF refuses at the selection gate.
+            # Bypass ON reaches native metadata and passes the hub's answer through; OFF refuses at the selection gate.
             error = str(refused.get("error", "")) if isinstance(refused, dict) else ""
             assert isinstance(refused, dict) and refused.get("success") is False \
                 and refused.get("source") != "location" and (
-                    error == "Device metadata fetch failed (/device/fullJson/0)"
+                    error == "Device 0: This device could not be found. Refresh the Devices list and try again."
                     or error == "Device not found: 0" or error.startswith("Device not found: 0 ")), \
                 f"supplied zero must be validated as a device ID: {supplied_id!r} -> {refused}"
 
@@ -3312,12 +3331,32 @@ class TestRunner:
                                   "No app with id 999999999 is installed (the hub answered: This app could not be found")
 
         # Location mode also carries the hub's own events (reboots, low memory, startup), each row
-        # tagged with its kind; the hub events read must not fail.
-        loc = self.client.call_tool("hub_list_device_events", {"hoursBack": 168, "limit": 50})
-        assert isinstance(loc, dict) and loc.get("source") == "location" and "hubEventsError" not in loc, \
+        # tagged with its kind; the hub events read must not fail. A week of them can be larger than one
+        # response, so the read pages: each page fits, and the next one continues without overlap.
+        loc_args = {"hoursBack": 168, "limit": 50}
+        loc = self.client.call_tool("hub_list_device_events", {**loc_args, "cursor": ""})
+        assert isinstance(loc, dict) and not loc.get("responseTooLarge"), \
+            f"a location page was replaced for its size: {str(loc)[:500]}"
+        assert loc.get("source") == "location" and "hubEventsError" not in loc, \
             f"location events must include the hub events: {loc}"
         assert all(e.get("kind") in ("location", "hub") for e in loc.get("events") or []), \
             f"every location-mode row must say its kind: {loc.get('events')}"
+        assert 0 < len(loc.get("events") or []) <= 50 and loc.get("count") == len(loc["events"]), \
+            f"a location page must hold 1 to 50 rows and count them: {str(loc)[:500]}"
+        if loc.get("nextCursor"):
+            nxt = self.client.call_tool("hub_list_device_events", {**loc_args, "cursor": loc["nextCursor"]})
+            assert isinstance(nxt, dict) and not nxt.get("responseTooLarge") and nxt.get("source") == "location", \
+                f"the next location page failed: {str(nxt)[:500]}"
+            assert all(e.get("kind") in ("location", "hub") for e in nxt.get("events") or []), \
+                f"every location-mode row must say its kind: {nxt.get('events')}"
+            # The second page starts where the first ended: its first row is no newer than the first page's last.
+            first_rows = [json.dumps(e, sort_keys=True) for e in loc["events"]]
+            later = nxt.get("events") or []
+            assert later and not set(first_rows) & {json.dumps(e, sort_keys=True) for e in later}, \
+                f"the next location page must continue without repeating rows: {str(nxt)[:500]}"
+            if loc["events"][-1].get("date") and later[0].get("date"):
+                assert _iso_epoch_ms(later[0]["date"]) <= _iso_epoch_ms(loc["events"][-1]["date"]), \
+                    f"the next location page must hold older rows: {loc['events'][-1]} then {later[0]}"
 
         # Read the scaffold's history (relative/hoursBack mode). Also pins the
         # relative-mode envelope: sinceMode=relative, echoes hoursBack not since.
@@ -5382,6 +5421,16 @@ def updated() {}
 
     @test("virtual_device_lifecycle")
     def test_create_virtual_switch(self) -> None:
+        # A refused write is on record, with success false and why it was refused. The missing
+        # command is refused before any device lookup, so no device is needed.
+        def command_rows() -> list:
+            return [r for r in self.client.call_tool("hub_get_info", {}).get("recentWrites") or []
+                    if r.get("tool") == "hub_call_device_command"]
+        seen = {r.get("startedAt") for r in command_rows()}
+        self._expect_tool_refusal("hub_call_device_command", {"deviceId": "1"}, "command is required")
+        refused = [r for r in command_rows() if r.get("startedAt") not in seen]
+        assert refused and refused[0].get("status") == "finished_with_error" and refused[0].get("success") is False \
+            and "command is required" in str(refused[0].get("error")), f"recentWrites must say why the write was refused: {refused}"
         # Write ids already logged, so the records asserted below belong to this create alone.
         prior_write_ids = {(e.get("details") or {}).get("writeId") for e in self.client.call_tool(
             "hub_get_logs", {"mode": "mcp", "component": "write", "limit": 100}).get("entries", [])}
@@ -17633,7 +17682,17 @@ def updated() {}
             return probe.raw_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).status_code
 
         label = f"{PREFIX}Client"
-        stale = [c["clientId"] for c in manage({"action": "list"}).get("clients", []) if c.get("label") == label]
+        listed_before = manage({"action": "list"}).get("clients", [])
+        # A key clientToken does not take is refused by name, and nothing changes.
+        try:
+            refused = manage({"action": "list", "clientID": "1"})
+        except McpError as exc:
+            assert "Unknown clientToken keys: [clientID]. Allowed: action, clientId, label, access. Nothing was changed." in str(exc), \
+                f"wrong refusal for an unknown clientToken key: {exc}"
+        else:
+            raise AssertionError(f"an unknown clientToken key was accepted: {refused}")
+        assert manage({"action": "list"}).get("clients", []) == listed_before, "a refused clientToken call changed the clients"
+        stale = [c["clientId"] for c in listed_before if c.get("label") == label]
         for client_id in stale:
             manage({"action": "revoke", "clientId": client_id})
         created = manage({"action": "create", "label": label, "access": {"tools": ["hub_list_modes"]}})
@@ -18367,6 +18426,16 @@ def updated() {}
 
         all_devices = _all_devices()
         original = _authorized_ids(all_devices)
+        # A key the scope object does not take is refused by name, and nothing changes.
+        try:
+            refused = self.client.call_tool("hub_manage_mcp", {"tool": "hub_update_mcp_settings", "args": {
+                "settings": {"selectedDevices": {"action": "add", "mode": "remove", "ids": []}}, "confirm": True}})
+        except McpError as exc:
+            assert "Unknown selectedDevices keys: [action]. Allowed: mode, ids, allowEmpty. Nothing was changed." in str(exc), \
+                f"wrong refusal for an unknown selectedDevices key: {exc}"
+        else:
+            raise AssertionError(f"an unknown selectedDevices key was accepted: {refused}")
+        assert _authorized_ids() == original, "a refused selectedDevices write changed the scope"
         # Pick a device that is NOT currently authorized so add+remove nets to no change. Permanent
         # fixtures are unauthorized by construction -- exclude them so this never mutates one.
         _perm_labels = {lbl for lbl, _ in self.PERM_FIXTURES.values()}
@@ -18381,6 +18450,7 @@ def updated() {}
 
         added_ok = False
         was_empty = False
+        selected: list[str] = []
         try:
             add = _scope("add", [unauth])
             assert add.get("success") is True, f"add did not succeed: {add}"
@@ -18402,9 +18472,58 @@ def updated() {}
                 assert rem.get("success") is True, f"remove (restore) did not succeed: {rem}"
                 scope = rem.get("selectedDevices") or {}
                 assert unauth in (scope.get("removed") or []), f"removed list missing the id: {rem}"
+                # The stored selected set, saved before the checks below clear it.
+                selected = [str(i) for i in scope.get("authorizedDeviceIds") or []]
 
         # Net no-op: the authorized set matches what it was before the test.
         assert _authorized_ids() == original, "device-access scope was not restored to its original set"
+
+        # A scope that already reads as empty, as one holding only deleted devices does, is written
+        # empty without allowEmpty: there is nothing left to lose. The original selected set is restored.
+        try:
+            cleared = _scope("replace", [], allow_empty=True)
+            assert cleared.get("success") is True, f"clearing the scope did not succeed: {cleared}"
+            again = _scope("remove", [unauth])
+            assert again.get("success") is True and (again.get("selectedDevices") or {}).get("authorizedDeviceIds") == [], \
+                f"an already-empty scope should be written empty without allowEmpty: {again}"
+        finally:
+            if selected:
+                back = _scope("replace", selected)
+                assert back.get("success") is True, f"restoring the selected set did not succeed: {back}"
+        assert _authorized_ids() == original, "device-access scope was not restored after the empty-scope check"
+
+        # A deleted device stays in the stored input, where the Troubleshooting Center lists it as a
+        # missing selection; the next scope write drops it. The created device joins the selection, and
+        # the rewrite puts back the selected set saved above.
+        def _missing_ids() -> set[str]:
+            tc = self._call_health_probe({"includeTroubleshooting": True}).get("troubleshootingCenter") or {}
+            return {m.split("(device #", 1)[1].split(")", 1)[0]
+                    for f in tc.get("appFindings") or [] if f.get("findingType") == "missingDevices"
+                    for m in (str(x.get("value")) for x in f.get("metrics") or []) if "(device #" in m}
+        type_id = str(next(d for d in self._driver_catalog("all", "virtual switch")
+                           if d.get("name") == "Virtual Switch" and d.get("bucket") != "user").get("id"))
+        rewritten = False
+        try:
+            made = self.client.call_tool("hub_manage_devices", {
+                "tool": "hub_create_device", "args": {"deviceTypeId": type_id, "label": f"{PREFIX}ScopeMissing", "confirm": True}})
+            doomed = str(made.get("deviceId") or "")
+            assert made.get("success") is True and doomed, f"creating the device to delete failed: {made}"
+            gone = self.client.call_tool("hub_manage_destructive_ops", {
+                "tool": "hub_delete_device", "args": {"deviceId": doomed, "confirm": True, "acknowledgeAppsUsing": True}})
+            assert gone.get("success") is True, f"deleting the created device failed: {gone}"
+            assert doomed in _missing_ids(), f"the hub did not keep deleted device {doomed} as a missing selection"
+            rewrite = _scope("replace", selected, allow_empty=not selected)
+            rewritten = rewrite.get("success") is True
+            assert rewrite.get("success") is True, f"rewriting the scope did not succeed: {rewrite}"
+            missing_rows = (rewrite.get("selectedDevices") or {}).get("removedMissing") or []
+            assert {"id": doomed, "name": f"{PREFIX}ScopeMissing"} in missing_rows, \
+                f"the rewrite did not list deleted device {doomed} by id and name in removedMissing: {rewrite}"
+        finally:
+            # The created device joins the selection, so a failed check above must not leave it there.
+            if not rewritten:
+                _scope("replace", selected, allow_empty=not selected)
+        assert doomed not in _missing_ids(), f"a scope write left deleted device {doomed} in the stored input"
+        assert _authorized_ids() == original, "device-access scope changed after the missing-device rewrite"
 
     @test("developer_mode")
     def test_bypass_device_allowlist_reaches_unlisted_device(self) -> None:
@@ -18652,6 +18771,15 @@ def updated() {}
         evs = self.client.call_tool("hub_list_device_events", {"deviceId": unauth, "limit": 5})
         assert isinstance(evs, dict) and isinstance(evs.get("events"), list) and "count" in evs, \
             f"bypass events did not return the expected shape: {evs}"
+        # The causes come from the hub's activity feed, which must be readable.
+        assert "provenanceError" not in evs, f"the activity feed could not be read: {evs.get('provenanceError')}"
+        # A device the hub does not have: each read passes the hub's own reason through.
+        for tool, args in (("hub_get_device", {}), ("hub_list_device_events", {"cursor": ""}), ("hub_list_device_events", {"hoursBack": 1})):
+            try:
+                gone = str(self.client.call_tool(tool, {"deviceId": "99999999", **args}))
+            except McpToolError as exc:
+                gone = str(exc)
+            assert "Device 99999999: This device could not be found" in gone, f"{tool}{args} hid the hub's answer: {gone[:400]}"
         details = self.client.call_tool("hub_get_device", {
             "deviceId": unauth, "mode": "details", "sections": ["relationships"],
         })
@@ -18812,8 +18940,8 @@ def updated() {}
         self._set_bps(enableMandatoryBPS=True)
         try:
             # 1. WRITE WITHOUT KEY -> blocked with a guide pointer; the key is NOT leaked.
-            # hub_create_variable has no dedicated section, so best_practice_reference's key unlocks it.
-            key = self._read_bps_key()
+            # hub_create_variable's guide heading sits under the variables section, whose key unlocks it.
+            key = self._read_bps_key("variables")
             try:
                 self.client.call_tool("hub_manage_variables", {
                     "tool": "hub_create_variable",
@@ -18821,7 +18949,7 @@ def updated() {}
                 raise AssertionError("gate ON but a write WITHOUT the key was not blocked")
             except McpError as e:
                 msg = str(e)
-                assert "section='best_practice_reference'" in msg, f"block message missing the guide pointer: {msg}"
+                assert "section='variables'" in msg, f"block message missing the guide pointer: {msg}"
                 assert "bestPracticeKey" in msg, f"block message missing the param name: {msg}"
                 assert self._BPS_KEY_PREFIX not in msg, f"block message LEAKED an acknowledgment key: {msg}"
             # 2. WRITE WITH KEY -> succeeds (a real mutation past the gate).
@@ -19051,6 +19179,14 @@ def updated() {}
         assert "set_rule_reference" in (first.get("availableSections") or [])
         sub_map = first.get("availableSubSections") or {}
         assert "builtin_app_tools_rules" in (sub_map.get("builtin_app_tools") or [])
+        # An unknown key is refused and the refusal lists both levels.
+        try:
+            self.client.call_tool("hub_get_tool_guide", {"section": "no_such_section"})
+            raise AssertionError("an unknown guide section should be refused")
+        except McpToolError as e:
+            assert "Unknown section: no_such_section" in str(e) and "builtin_app_tools_rules" in str(e), \
+                f"the refusal did not name the key and list the sub-sections: {e}"
+        self._expect_tool_refusal("hub_get_tool_guide", {"section": 5}, "section must be a string")
         assert "hub_admin_settings" in (first.get("availableSections") or [])
         settings = self.client.call_tool("hub_get_tool_guide", {"section": "hub_admin_settings"})
         text = settings.get("content", "")
@@ -19078,6 +19214,14 @@ def updated() {}
             assert hit, f"eventsBetween not among the API-docs matches: {(found.get('matches') or [])[:5]}"
             page = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": hit["pageId"]})
             assert page.get("methods") and len(page["methods"]) <= 40, f"API page did not page at 40 methods: {str(page)[:300]}"
+            # Class properties are searched and returned, and a page names the pages it inherits from.
+            prop = self.client.call_tool("hub_get_tool_guide", {"platformApiSearch": "dashboardDeviceCount"})
+            assert any(m.get("kind") == "property" and m.get("type") for m in prop.get("matches") or []), \
+                f"no property match with a type: {(prop.get('matches') or [])[:3]}"
+            app = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": "installed-app"})
+            assert app.get("totalProperties", 0) > 0 and app.get("properties"), f"installed-app lost its properties: {str(app)[:300]}"
+            utils = self.client.call_tool("hub_get_tool_guide", {"platformApiPage": "app-utilities"})
+            assert utils.get("extendsPageIds"), f"app-utilities lost its extendsPageIds: {str(utils)[:300]}"
         self._expect_tool_refusal("hub_get_tool_guide", {"section": "rules", "platformApiSearch": "x"}, "separate lookups")
 
     # -----------------------------------------------------------------------

@@ -18,6 +18,8 @@ class TestChildApp implements InstalledAppWrapper {
     String label
     String name = 'MCP Rule'
     Map<String, Object> settingsStore = [:]
+    // removeSetting and Map updateSetting calls in order, for specs that check the write sequence.
+    List<List<String>> settingWrites = []
     Map<String, Object> ruleData = [triggers: [], conditions: [], actions: []]
     Map<String, Object> stateStore = [:]
     // A spec sets this to make Map-valued updateSetting calls fail (a settings write the hub refuses).
@@ -51,7 +53,7 @@ class TestChildApp implements InstalledAppWrapper {
     @Override List<EventSubscriptionWrapper> getSubscriptions() { return [] }
     @Override void updateLabel(String newLabel) { this.label = newLabel }
     @Override void clearSetting(String settingName) { settingsStore.remove(settingName) }
-    @Override void removeSetting(String settingName) { settingsStore.remove(settingName) }
+    @Override void removeSetting(String settingName) { settingWrites << ['removeSetting', settingName]; settingsStore.remove(settingName) }
     @Override void updateSetting(String settingName, Boolean val) { settingsStore[settingName] = val }
     @Override void updateSetting(String settingName, Date val) { settingsStore[settingName] = val }
     @Override void updateSetting(String settingName, Double val) { settingsStore[settingName] = val }
@@ -59,6 +61,7 @@ class TestChildApp implements InstalledAppWrapper {
     @Override void updateSetting(String settingName, Long val) { settingsStore[settingName] = val }
     @Override void updateSetting(String settingName, Map val) {
         if (updateSettingFailure != null) throw updateSettingFailure
+        settingWrites << ['updateSetting', settingName]
         settingsStore[settingName] = val
     }
     @Override void updateSetting(String settingName, String val) { settingsStore[settingName] = val }

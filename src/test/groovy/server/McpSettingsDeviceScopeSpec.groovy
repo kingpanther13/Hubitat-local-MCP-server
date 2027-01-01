@@ -43,10 +43,13 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         // Validation assertions isolate settings writes from the one-time installation migration.
         atomicStateMap.protectedAppsPolicy = [ids: [sharedAppStub.id.toString()]]
         settingsMap.protectedAppIds = [sharedAppStub.id.toString()]
+        // The app page the scope write reads for deleted devices the hub keeps in the setting.
+        hubGet.register('/installedapp/configure/json/1') { JsonOutput.toJson([missingDeviceSelections: null]) }
     }
 
     def cleanup() {
         sharedAppStub.settingsStore.clear()
+        sharedAppStub.settingWrites.clear()
     }
 
     private TestDevice dev(id) {
@@ -234,6 +237,103 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('Refusing to empty')
         sharedAppStub.settingsStore.isEmpty()
+    }
+
+    def "a scope that already reads as empty can be written empty without allowEmpty"() {
+        given: 'the setting holds only deleted devices, which the hub hides from settings'
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = []
+
+        when:
+        def result = setScopeStructured([mode: 'remove', ids: ['80']])
+
+        then:
+        result.success == true
+        result.selectedDevices.authorizedDeviceIds == []
+        result.selectedDevices.removed == []
+        sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: []]
+    }
+
+    def "a scope write clears the input first, so the deleted devices the hub keeps in it are dropped"() {
+        given: 'updateSetting alone leaves a deleted device in the stored input'
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+
+        when:
+        def result = setScopeStructured([mode: 'add', ids: ['81']])
+
+        then:
+        result.success == true
+        sharedAppStub.settingWrites == [['removeSetting', 'selectedDevices'], ['updateSetting', 'selectedDevices']]
+        sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['80', '81']]
+    }
+
+    def "the deleted devices the hub keeps in the setting are listed in removedMissing with the hub's names"() {
+        given: 'the app page lists two missing selections on this input and one on another (live row shape)'
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+        hubGet.register('/installedapp/configure/json/1') {
+            JsonOutput.toJson([missingDeviceSelections: [
+                [deviceId: '354', inputName: 'selectedDevices', displayName: 'Gone A'],
+                [deviceId: '355', inputName: 'selectedDevices', displayName: 'Gone B'],
+                [deviceId: '356', inputName: 'otherInput', displayName: 'Elsewhere']]])
+        }
+
+        when:
+        def result = setScopeStructured([mode: 'add', ids: ['81']])
+
+        then: 'the name is kept: once the write lands the hub no longer lists it'
+        result.success == true
+        result.selectedDevices.removedMissing == [[id: '354', name: 'Gone A'], [id: '355', name: 'Gone B']]
+        result.selectedDevices.removed == []
+        !result.selectedDevices.containsKey('warning')
+        result.message.contains('2 deleted devices cleared from the setting')
+    }
+
+    def "a scope-only write leaves audit lines with the scope change at the default ERROR log level"() {
+        given:
+        enableDevModeAndWrite()
+        settingsMap.mcpLogLevel = 'error'
+        seedDebugLogHistory([entries: [], config: [logLevel: 'error', maxEntries: 100]])
+        settingsMap.selectedDevices = [dev(80), dev(82)]
+        registerHubDevices([80, 81, 82])
+        hubGet.register('/installedapp/configure/json/1') {
+            JsonOutput.toJson([missingDeviceSelections: [[deviceId: '7', inputName: 'selectedDevices', displayName: 'ZZ685 Prefs']]])
+        }
+
+        when:
+        setScopeStructured([mode: 'replace', ids: ['80', '81']])
+
+        then: 'no empty settings line, and the scope lines say what changed, deleted devices included'
+        def lines = script.getDebugLogEntries().findAll { it.component == 'developer-mode' }
+        lines*.level.unique() == ['warn']
+        lines*.message == [
+            'hub_update_mcp_settings selectedDevices attempted: mode=replace resulting=[80, 81] added=[81] removed=[82] removedMissing=[7]',
+            'hub_update_mcp_settings selectedDevices applied: mode=replace resulting=[80, 81] added=[81] removed=[82] removedMissing=[7]']
+    }
+
+    def "an unreadable app page (#why) still writes the scope and says the deleted devices were not listed"() {
+        given:
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+        hubGet.register('/installedapp/configure/json/1', page)
+
+        when:
+        def result = setScopeStructured([mode: 'add', ids: ['81']])
+
+        then:
+        result.success == true
+        result.selectedDevices.removedMissing == []
+        result.selectedDevices.warning.contains('could not be read to list the deleted devices')
+        sharedAppStub.settingsStore['selectedDevices'] == [type: 'capability.*', value: ['80', '81']]
+
+        where:
+        why            | page
+        'a failed GET' | { throw new RuntimeException('HTTP 500') }
+        'an empty body'| { '' }
     }
 
     def "allowEmpty:true bypasses the lockout guard and writes an empty set"() {
@@ -576,6 +676,32 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         sharedAppStub.settingsStore.isEmpty()
     }
 
+    @spock.lang.Unroll
+    def "refuses an unknown selectedDevices key #scope by name before the missing-ids check, and writes nothing"() {
+        given: 'an unknown key would otherwise be ignored'
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+
+        when:
+        setScopeStructured(scope, [debugLogging: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message.contains("Unknown selectedDevices keys: ${named}")
+        ex.message.contains('Allowed: mode, ids, allowEmpty. Nothing was changed.')
+        sharedAppStub.settingsStore.isEmpty()
+
+        and: "the hub's Devices page is never read"
+        !hubGet.calls.any { it.path == '/hub2/devicesList' }
+
+        where:
+        scope                                     | named
+        [action: 'add', ids: ['81']]              | '[action]'
+        [mode: 'add', id: ['81']]                 | '[id]'
+        [mode: 'add', ids: ['81'], allowempty: 1] | '[allowempty]'
+    }
+
     def "a bare array passed as the selectedDevices value resolves to mode replace"() {
         // Equivalence proof for the bare-array shorthand routed through the same settings key as the
         // structured form: a plain array == {mode:'replace', ids:<array>}.
@@ -766,6 +892,29 @@ class McpSettingsDeviceScopeSpec extends ToolSpecBase {
         response.result?.isError == true
         mcpDriver.parseInner(response).error.contains('777')
         sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_mcp_settings via dispatch maps an unknown selectedDevices key to isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableDevModeAndWrite()
+        settingsMap.selectedDevices = [dev(80)]
+        registerHubDevices([80, 81])
+
+        when:
+        def response = mcpDriver.callTool('hub_update_mcp_settings', [
+            settings: [selectedDevices: [action: 'add', ids: ['81']]], confirm: true
+        ])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('Unknown selectedDevices keys: [action]')
+        sharedAppStub.settingsStore.isEmpty()
+        !hubGet.calls.any { it.path == '/hub2/devicesList' }
 
         where:
         useGateways << [true, false]

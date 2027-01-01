@@ -470,6 +470,22 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
         result.message.contains('reconnect')
     }
 
+    def "the audit lines name each changed setting and its value at the default ERROR log level"() {
+        given:
+        enableDeveloperModeAndAdminWrite()
+        settingsMap.mcpLogLevel = 'error'
+        seedDebugLogHistory([entries: [], config: [logLevel: 'error', maxEntries: 100]])
+
+        when:
+        script.toolUpdateMcpSettings([settings: [debugLogging: true, maxConcurrentWrites: 3], confirm: true])
+
+        then:
+        def lines = script.getDebugLogEntries().findAll { it.component == 'developer-mode' }
+        lines*.level.unique() == ['warn']
+        lines*.message == ['hub_update_mcp_settings settings attempted: [debugLogging:true, maxConcurrentWrites:3]',
+                           'hub_update_mcp_settings settings applied: [debugLogging:true, maxConcurrentWrites:3]']
+    }
+
     def "writes multiple settings in one call"() {
         given:
         enableDeveloperModeAndAdminWrite()
@@ -1068,6 +1084,49 @@ class ToolUpdateMcpSettingsSpec extends ToolSpecBase {
 
         where:
         useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_mcp_settings via dispatch maps an unknown clientToken key to isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_update_mcp_settings', [
+            clientToken: [action: 'list', clientID: '1'], confirm: true
+        ])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains('Unknown clientToken keys: [clientID]')
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        useGateways << [true, false]
+    }
+
+    @spock.lang.Unroll
+    def "hub_update_mcp_settings via dispatch maps clientToken #op to an isError validation result (useGateways=#useGateways)"() {
+        given:
+        settingsMap.useGateways = useGateways
+        enableDeveloperModeAndAdminWrite()
+
+        when:
+        def response = mcpDriver.callTool('hub_update_mcp_settings', [clientToken: op, confirm: true])
+
+        then:
+        response.result?.isError == true
+        mcpDriver.parseInner(response).error.contains(expected)
+        sharedAppStub.settingsStore.isEmpty()
+
+        where:
+        [useGateways, op, expected] << [[true, false], [
+            [[action: 'update', clientId: '999999', access: [read: true], label: 'x'], "clientToken action 'update' does not take: label. It takes: action, clientId, access. Nothing was changed."],
+            [[action: 'list', label: 'x'], "clientToken action 'list' does not take: label. It takes: action."],
+            [[action: 'create', label: 'New', clientId: '1'], "clientToken action 'create' does not take: clientId. It takes: action, label, access."],
+            [[action: 'rotate', clientId: '1', access: [read: true]], "clientToken action 'rotate' does not take: access. It takes: action, clientId."]
+        ]].combinations().collect { gw, c -> [gw, c[0], c[1]] }
     }
 
     @spock.lang.Unroll
