@@ -4392,6 +4392,37 @@ class ToolAppDriverCodeSpec extends ToolSpecBase {
         logged.any { it.contains("'own.groovy'") && it.contains('locked') && it.contains('File Manager') }
     }
 
+    @spock.lang.Unroll
+    def "a held undo copy survives a full storage budget, and costs it nothing while held (#label)"() {
+        given: 'a 1 MB budget nearly full, where the held undo copy is the oldest entry'
+        enableWrite()
+        settingsMap.backupBudgetMb = 1
+        backupIndex = [
+            app_99: [type: 'app', id: '99', fileName: 'v4.groovy', version: 4, timestamp: 1_234_000_000_000L, sizeBytes: 13],
+            app_5: [type: 'app', id: '5', fileName: 'other.groovy', version: 1, timestamp: 1_234_000_000_000L, sizeBytes: 1024 * 1024 - 100_000],
+            prerestore_app_99: [type: 'app', id: '99', fileName: 'undo.groovy', version: 3, timestamp: 1_233_000_000_000L, sizeBytes: 60_000]
+        ]
+        def files = ['v4.groovy': 'old source v4'.getBytes('UTF-8'), 'other.groovy': 'other'.getBytes('UTF-8'), 'undo.groovy': 'earlier undo'.getBytes('UTF-8')]
+        script.metaClass.downloadHubFile = { String name -> files.get(name) }
+        script.metaClass.uploadHubFile = { String name, byte[] content -> files.put(name, content) }
+        script.metaClass.deleteHubFile = { String name -> files.remove(name) }
+        hubGet.register('/app/ajax/code') { params -> groovy.json.JsonOutput.toJson([status: 'ok', version: 9, source: 'x' * liveLength]) }
+        script.metaClass.hubInternalPostJson = { String path, String body, int timeout = 420 -> [success: false, message: 'boom on line 1'] }
+
+        when: 'the hub refuses the restore, so the held copy is put back'
+        script.toolRestoreItemBackup([backupKey: 'app_99', confirm: true])
+
+        then:
+        backupIndex.prerestore_app_99.fileName == 'undo.groovy'
+        files.containsKey('undo.groovy')
+        files.containsKey('other.groovy') == otherKept
+
+        where:
+        label                                     | liveLength || otherKept
+        'the new undo copy overfills the budget'  | 200_000    || false
+        'the new undo copy fits'                  | 10         || true
+    }
+
     def "a held undo copy gets its size back after a call that never settled it"() {
         given: 'an unanswered restore, then a retry that dies while its undo copy is being published'
         enableWrite()

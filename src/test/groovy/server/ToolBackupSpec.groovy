@@ -10,47 +10,42 @@ import groovy.json.JsonSlurper
  * restore are covered by ToolAppsDriversSpec and ToolAppDriverCodeSpec.
  *
  * GET endpoints are stubbed via hubGet.register (the mock keys on path; the query Map is
- * recorded, not matched). The schedule POST is captured via a hubInternalPostJson override.
+ * recorded, not matched). POSTs go through a hubInternalPostJson override: `posts` records them and
+ * `postReplies` holds the answers, as a live 2.5.3.161 hub gives them.
  * The upload path's httpGet/httpPost are overridden on the metaClass (no real I/O). enableWrite()
  * + lastBackupTimestamp satisfies the destructive-confirm gate (24h backup).
  */
 class ToolBackupSpec extends ToolSpecBase {
 
     private Map posted
-    // asynchttpGet is an AppExecutor API method: a script.metaClass override never fires, so the
-    // shared mock records the triggers. backupLands=false is a backup the hub never lists.
-    @spock.lang.Shared List triggers = []
-    @spock.lang.Shared boolean backupLands = true
+    private List posts
+    private Map postReplies
 
     def setupSpec() {
-        appExecutor.asynchttpGet(*_) >> { args -> triggers << args[1] }
         appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
     }
 
     def setup() {
         posted = [:]
-        // A triggered backup adds a list entry. The hub lists it while still writing; the idle statusJson stub means finished.
-        triggers.clear()
-        backupLands = true
-        hubGet.register('/hub2/localBackups') { params ->
-            '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00+0000","fileSize":"1 MB"}' +
-                (triggers && backupLands ? ',{"name":"local-2.lzf","createTimeOrig":"2026-06-02T00:00:00+0000","fileSize":"1 MB"}' : '') + ']'
-        }
+        posts = []
+        postReplies = [
+            '/hub2/createLocalBackup': { [success: true, message: null] },
+            '/hub2/prepareCloudRestore': { PREPARED },
+            '/hub2/discardPreparedCloudRestore': { [success: true, message: null] },
+        ]
+        hubGet.register('/hub2/localBackups') { params -> '[{"name":"local-1.lzf","createTime":"2026-06-01","createTimeOrig":"2026-06-01T00:00:00+0000","fileSize":"1 MB"}]' }
         hubGet.register('/hub2/cloudBackups') { params -> '{"backups":[{"path":"cloud/abc.lzf","createTime":"2026-06-02","fileSize":"24 MB","hubVersion":"2.5.0","hubName":"CrameHub"}]}' }
         ['/hub2/restoreLocalBackup', '/hub2/restoreCloudBackup', '/hub2/restoreUploadedBackup',
          '/hub2/deleteLocalBackup', '/hub2/deleteCloudBackup'].each { p ->
             hubGet.register(p) { params -> '{"success":true}' }
         }
-        hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":false}' }
         // current schedule (read-merge source); cloud off, no stored password
         hubGet.register('/hub2/backup/json') { params -> '{"localBackupFrequency":1,"cloudBackupFrequency":0,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"backupPassword":null}' }
-        // schedule POST capture
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false ->
-            posted.path = path; posted.body = new JsonSlurper().parseText(body); return [success: true]
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            posts << [path: path, body: body, timeout: t, query: q]
+            if (body != null) { posted.path = path; posted.body = new JsonSlurper().parseText(body) }
+            return postReplies.containsKey(path) ? postReplies[path].call() : [success: true]
         }
-        // create-backup plumbing: no real sleeps, no hub-security lookup
-        script.metaClass.pauseExecution = { long ms -> null }
-        script.metaClass.getHubSecurityCookie = { -> null }
     }
 
     private void enableWrite() {
@@ -226,7 +221,7 @@ class ToolBackupSpec extends ToolSpecBase {
         posted.path == '/hub2/updateBackupSchedule'
         posted.body.hour == 1
         posted.body.minute == 0
-        triggers.isEmpty()
+        posts.every { it.path == '/hub2/updateBackupSchedule' }
     }
 
     def "create with a schedule POSTs /hub2/updateBackupSchedule and reports scheduleUpdated"() {
@@ -385,7 +380,7 @@ class ToolBackupSpec extends ToolSpecBase {
     def "a failed schedule save says what is known: #label"() {
         given:
         enableWrite()
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false -> reply.call() }
+        postReplies['/hub2/updateBackupSchedule'] = reply
 
         when:
         def r = script.toolCreateHubBackup([schedule: [hour: 3], confirm: true])
@@ -398,7 +393,7 @@ class ToolBackupSpec extends ToolSpecBase {
         r.note.contains('Nothing was changed') == (outcome == null)
         r.backupCreated == false
         r.note.startsWith('No backup was created.')
-        triggers.isEmpty()
+        posts.every { it.path == '/hub2/updateBackupSchedule' }
 
         where:
         label              | reply                                                                                    | outcome   | error                | note
@@ -487,10 +482,10 @@ class ToolBackupSpec extends ToolSpecBase {
 
     // ---------- hub_create_backup cloud=true ----------
 
-    // Built from the hub's own page code (the fields it reads), not captured from a live run.
-    static final String CLOUD_OK = '{"status":true,"zigbee":true,"database":true,"zwave":true,"fileManager":true,"upload":true,"degraded":false,"message":"Backup completed successfully."}'
-    // The live answer of a hub without a cloud backup subscription.
-    static final String CLOUD_FAIL = '{"status":false,"zigbee":false,"database":false,"zwave":false,"fileManager":false,"upload":false,"degraded":false,"message":"We couldn\'t create your backup. Please try again. If it fails again, contact Hubitat Support."}'
+    // Both captured on a C-7.
+    static final String CLOUD_OK = '{"status":true,"zigbee":true,"database":true,"zwave":true,"fileManager":true,"upload":true,"degraded":false,"message":"Cloud backup successful"}'
+    // Refused while a local backup ran: the part flags are left over from the cloud backup before it.
+    static final String CLOUD_FAIL = '{"status":false,"zigbee":true,"database":true,"zwave":true,"fileManager":true,"upload":true,"degraded":false,"message":"We couldn\'t create your backup. Please try again. If it fails again, contact Hubitat Support."}'
 
     def "cloud=true runs the cloud backup and reports its parts without stamping the local-backup gate"() {
         given:
@@ -510,12 +505,12 @@ class ToolBackupSpec extends ToolSpecBase {
         timeouts == [300]
         r.success == true
         r.cloud == true
-        r.message == 'Backup completed successfully.'
+        r.message == 'Cloud backup successful'
         r.parts == [database: true, zigbee: true, zwave: true, fileManager: true, upload: true]
         !r.containsKey('degraded')
         hubGet.calls.find { it.path == '/hub/cloud/triggerBackupWithStatus' }.params == [migration: false]
         stateMap.lastBackupTimestamp == null
-        !hubGet.calls.any { it.path == '/hub/backup/statusJson' }
+        posts.isEmpty()
     }
 
     def "a degraded cloud backup succeeds with the hub's message as a warning"() {
@@ -532,8 +527,8 @@ class ToolBackupSpec extends ToolSpecBase {
         r.parts == [database: true, zigbee: false]
     }
 
-    def "a failed cloud backup returns the hub's message and says nothing was backed up"() {
-        given:
+    def "a failed cloud backup returns the hub's message and passes on no part flags"() {
+        given: 'flags that all read done, left over from the backup before'
         hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_FAIL }
 
         when:
@@ -542,24 +537,11 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         r.success == false
         r.error.startsWith("We couldn't create your backup")
-        r.note.contains('Nothing was backed up to the cloud')
-        r.parts == [database: false, zigbee: false, zwave: false, fileManager: false, upload: false]
-    }
-
-    def "a failed cloud backup whose upload the hub reports done does not claim nothing was uploaded"() {
-        given:
-        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> '{"status":false,"database":true,"zwave":false,"upload":true,"message":"Z-Wave failed."}' }
-
-        when:
-        def r = script.toolCreateHubBackup([cloud: true, confirm: true])
-
-        then:
-        r.success == false
-        r.error == 'Z-Wave failed.'
-        r.parts == [database: true, zwave: false, upload: true]
-        !r.note.contains('Nothing was backed up')
         r.note.contains("hub_list_backups(scope='hub_cloud')")
-        script._writeOutcome(r).outcome == 'partial'
+        r.note.contains('subscription')
+        !r.containsKey('parts')
+        !r.containsKey('partial')
+        script._writeOutcome(r).outcome == 'failed'
     }
 
     @spock.lang.Unroll
@@ -585,7 +567,7 @@ class ToolBackupSpec extends ToolSpecBase {
         'HTML page' | '<html>login</html>'
     }
 
-    def "a failed cloud backup without a message names the incomplete parts"() {
+    def "a failed cloud backup without a message says only that the hub reported no success"() {
         given:
         hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> '{"status":false,"database":true,"zigbee":false,"upload":false}' }
         def warnings = []
@@ -596,9 +578,8 @@ class ToolBackupSpec extends ToolSpecBase {
 
         then:
         r.success == false
-        r.error == 'Backup failed, incomplete tasks: Zigbee backup, backup upload.'
-        script._writeOutcome(r).outcome == 'failed'
-        warnings.any { it.startsWith('cloud backup failed: Backup failed, incomplete tasks') }
+        r.error == 'The hub did not report success.'
+        warnings == ['cloud backup failed: The hub did not report success.']
     }
 
     def "cloud=true on a hub without the cloud backup subscription is refused before anything is sent"() {
@@ -733,88 +714,136 @@ class ToolBackupSpec extends ToolSpecBase {
         r.message.toLowerCase().contains('reboot')
     }
 
-    // A full local backup never reaches the database restore: it is read off the hub, uploaded to
-    // the full-restore endpoint, and restored with the fullRestore choices (issue #490).
-    private Map stubFullRestore() {
-        def seen = [:]
-        script.metaClass.hubInternalBytes = { String method, String path, Map query = null, Map form = null, int t = 300 ->
-            seen.download = [method: method, path: path, query: query]; [status: 200, bytes: ([0x1f, 0x8b, 8, 0] as byte[])]
+    // Live 2.5.3.161 answers.
+    private static final Map FULL_HELD = [type: 'fullLocal', hubUID: 'uid-1', hubVersion: 'C-8', platformVersion: '2.5.3.161', createTime: 't', createTimeOrig: 't', hasZWave: true,
+                                          zWaveBackupFormat: 'zwave-js-v1', hasZigbee: true, hasThreadSettings: false, hasFiles: true, fileManagerStatus: 'included', fileManagerDegraded: false,
+                                          fileManagerExcludedCount: 0, zWaveDetails: [hasZWave: true, zWaveBackupFormat: 'zwave-js-v1', sameHub: true, activeZWaveFormat: 'zwave-js-v1']]
+    private static final Map PREPARED = [success: true, message: null, restoreToken: 'tok-1', zWaveDetails: [hasZWave: true, zWaveBackupFormat: 'zwave-js-v1', sameHub: true, activeZWaveFormat: 'zwave-js-v1'],
+                                         fileManagerDetails: [hasFiles: true, fileManagerStatus: 'included', fileManagerDegraded: true, fileManagerExcludedCount: 37], passwordProtected: false]
+    private static final String RESTORED = '{"success":true,"message":null,"download":true,"zwaveFirmwareMismatchBackupNewer":false,"zwaveFirmwareMismatchHubNewer":false,"zwaveStackMismatch":false,"database":true,"zigbee":true,"zwave":true,"fileManager":true}'
+
+    // A hub with one full local backup, full_x.tar.gz, holding `held`.
+    private void stubFullRestore(Map held = FULL_HELD, String answer = RESTORED) {
+        enableWrite()
+        hubGet.register('/hub2/localBackups') { params -> '[{"name":"full_x.tar.gz","fullBackup":true,"fileSize":"20 MB"}]' }
+        hubGet.register('/hub2/inspectSavedFullLocalBackup') { params ->
+            params.fileName == 'full_x.tar.gz' ? groovy.json.JsonOutput.toJson([success: true, message: null, backup: held + [localBackupName: params.fileName]]) :
+                                                 '{"success":false,"message":"The selected full local backup is no longer available."}'
         }
-        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes ->
-            seen.upload = [path: path, field: field, fileName: fileName, size: bytes.length]; [success: true]
-        }
-        hubGet.register('/hub2/restoreFullLocalBackup') { params -> seen.restoreQuery = params; '{"success":true}' }
-        return seen
+        hubGet.register('/hub2/restoreFullLocalBackup') { params -> answer }
     }
 
-    def "scope=hub_local routes a full local backup through the full-restore flow"() {
-        given:
-        enableWrite()
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"full_x.tar.gz","fullBackup":true,"fileSize":"7 MB"}]' }
-        def seen = stubFullRestore()
+    private Map restoreQuery(String path) { hubGet.calls.find { it.path == path }?.params }
+
+    def "scope=hub_local restores a full backup from the hub's own storage, whatever its size"() {
+        given: 'a 20 MB backup, over the in-app limit'
+        stubFullRestore()
 
         when:
         def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'full_x.tar.gz', confirm: true,
                                               fullRestore: [restoreZigbee: true, restoreFiles: true]])
 
-        then: 'downloaded, uploaded to the full endpoint, restored with the choices; never the database restore'
+        then: 'checked, then restored by name; no download, upload or database restore'
         r.success == true
         r.type == 'hub-full'
-        seen.download.path == '/hub2/downloadLocalBackup'
-        seen.download.query == [fileName: 'full_x.tar.gz']
-        seen.upload.path == '/hub2/uploadFullLocalBackup'
-        seen.upload.field == 'uploadFile'
-        hubGet.calls.find { it.path == '/hub2/restoreFullLocalBackup' }.params.subMap(['restoreZb', 'restoreZw', 'restoreFiles', 'deleteExistingFiles', 'suppressZWaveFirmwareMismatchHubNewer']) ==
-            [restoreZb: true, restoreZw: false, restoreFiles: true, deleteExistingFiles: false, suppressZWaveFirmwareMismatchHubNewer: false]
-        !hubGet.calls.any { it.path == '/hub2/restoreLocalBackup' }
+        r.location == 'hub_local'
+        r.restored == [database: true, zigbee: true, zwave: false, files: true]
+        restoreQuery('/hub2/inspectSavedFullLocalBackup') == [fileName: 'full_x.tar.gz']
+        restoreQuery('/hub2/restoreFullLocalBackup').findAll { it.key != 't' } ==
+            [fileName: 'full_x.tar.gz', restoreZb: true, restoreZw: false, restoreFiles: true, deleteExistingFiles: false, suppressZWaveFirmwareMismatchHubNewer: false]
+        hubGet.calls*.path == ['/hub2/localBackups', '/hub2/inspectSavedFullLocalBackup', '/hub2/restoreFullLocalBackup']
     }
 
-    def "a full backup listed at 16 MB but larger on download points to the web UI"() {
+    @spock.lang.Unroll
+    def "a full local backup the hub cannot check is not restored: #label"() {
         given:
-        enableWrite()
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"full_x.tar.gz","fullBackup":true,"fileSize":"16 MB"}]' }
-        def seen = stubFullRestore()
-        script.metaClass.hubInternalBytes = { String method, String path, Map query = null, Map form = null, int t = 300 ->
-            [status: 200, bytes: null, oversize: true, error: 'it is 16.3 MB, over the 16 MB in-app limit']
-        }
+        stubFullRestore()
+        hubGet.register('/hub2/inspectSavedFullLocalBackup') { params -> answer.call() }
 
         when:
         def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'full_x.tar.gz', confirm: true])
 
         then:
         r.success == false
-        r.error == 'The full backup was not read: it is 16.3 MB, over the 16 MB in-app limit.'
-        r.note.contains('Hubitat web UI')
-        seen.upload == null
+        r.error == error
+        r.note.startsWith('Nothing was restored.')
+        r.note.contains("hub_list_backups(scope='hub_local')")
+        !hubGet.calls.any { it.path == '/hub2/restoreFullLocalBackup' }
+
+        where:
+        label            | answer                                                                                                    | error
+        "the hub's no"   | { '{"success":false,"message":"The selected full local backup is no longer available."}' }               | 'The selected full local backup is no longer available.'
+        'an HTTP error'  | { throw new support.HubHttpException(500, 'Server Error', [message: 'archive unreadable']) }             | 'archive unreadable'
+        'an HTML page'   | { '<html>login</html>' }                                                                                  | 'The hub did not check the saved backup.'
+    }
+
+    // The hub replaces the database before it finds a part missing, so these never reach a restore.
+    @spock.lang.Unroll
+    def "a part the #source backup does not hold is refused before the restore: #option"() {
+        given:
+        boolean has = held
+        def zwave = [zWaveDetails: [hasZWave: has, zWaveBackupFormat: null, sameHub: true, activeZWaveFormat: 'zipgateway-v1']]
+        def full = FULL_HELD + [hasZigbee: has, hasFiles: has] + zwave
+        stubFullRestore(full)
+        postReplies['/hub2/prepareCloudRestore'] = { PREPARED + zwave + [fileManagerDetails: [hasFiles: has]] }
+        script.metaClass._probeUrl = { String u, long cap -> [size: 4L] }
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> ([0x1f, 0x8b, 8, 0] as byte[]) }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> [success: true, message: null, backup: full] }
+        hubGet.register('/hub2/restoreCloudBackup') { params -> RESTORED }
+
+        when:
+        def r = script.toolRestoreItemBackup(args + [confirm: true, fullRestore: [(option): true]])
+
+        then:
+        r.success == held
+        held || r.error == "The hub says this backup does not hold: ${part}."
+        held || r.note == 'Nothing was restored. Retry without what it lacks.'
+        hubGet.calls.any { it.path == endpoint } == held
+
+        where:
+        [[source, args, endpoint], [option, part], held] << [
+            [['saved', [scope: 'hub_local', fileName: 'full_x.tar.gz'], '/hub2/restoreFullLocalBackup'],
+             ['uploaded', [scope: 'hub_uploaded', backupUrl: 'https://h/x/full.tar.gz'], '/hub2/restoreFullLocalBackup'],
+             ['cloud', [scope: 'hub_cloud', path: 'cloud/abc.lzf'], '/hub2/restoreCloudBackup']],
+            [['restoreZigbee', 'Zigbee data (restoreZigbee)'], ['restoreZwave', 'Z-Wave data (restoreZwave)'], ['restoreFiles', 'File Manager files (restoreFiles)']],
+            [true, false]
+        ].combinations().findAll { !(it[0][0] == 'cloud' && it[1][0] == 'restoreZigbee' && !it[2]) }   // the cloud check has no Zigbee field
+    }
+
+    def "a full backup lacking a part that was not asked for is restored"() {
+        given:
+        stubFullRestore(FULL_HELD + [hasZigbee: false, hasFiles: false, zWaveDetails: [hasZWave: false]])
+
+        expect:
+        script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'full_x.tar.gz', confirm: true]).success == true
     }
 
     @spock.lang.Unroll
     def "scope=hub_local full-backup check: #label"() {
         given:
-        enableWrite()
+        stubFullRestore()
         hubGet.register('/hub2/localBackups') { params ->
             if (listBody == null) throw new RuntimeException("list unreadable")
             listBody
         }
-        stubFullRestore()
+        hubGet.register('/hub2/inspectSavedFullLocalBackup') { params -> groovy.json.JsonOutput.toJson([success: true, message: null, backup: FULL_HELD]) }
 
         when:
         def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: fileName, confirm: true])
 
         then:
-        r.success == ok
-        (r.type == 'hub-full') == full
+        r.success == true
+        r.type == (full ? 'hub-full' : 'hub-db')
         hubGet.calls.any { it.path == '/hub2/restoreLocalBackup' } == !full
-        // A full backup with no listed size is refused before it is downloaded.
-        hubGet.calls.any { it.path == '/hub2/restoreFullLocalBackup' } == (full && ok)
+        hubGet.calls.any { it.path == '/hub2/restoreFullLocalBackup' } == full
 
         where:
-        label                                     | fileName      | listBody                                                     | full  | ok
-        'the list marks it full (any name)'       | 'odd.lzf'     | '[{"name":"odd.lzf","fullBackup":true,"fileSize":"7 MB"}]'  | true  | true
-        'the list wins over a .tar.gz name'       | 'db.tar.gz'   | '[{"name":"db.tar.gz","fullBackup":false}]'                  | false | true
-        'list unreadable, .tar.gz name'           | 'x.tar.gz'    | null                                                         | true  | false
-        'list unreadable, .lzf name'              | 'x.lzf'       | null                                                         | false | true
-        'list readable without it, .tar.gz name'  | 'gone.tar.gz' | '[]'                                                         | true  | false
+        label                                     | fileName      | listBody                                                     | full
+        'the list marks it full (any name)'       | 'odd.lzf'     | '[{"name":"odd.lzf","fullBackup":true,"fileSize":"7 MB"}]'  | true
+        'the list wins over a .tar.gz name'       | 'db.tar.gz'   | '[{"name":"db.tar.gz","fullBackup":false}]'                  | false
+        'list unreadable, .tar.gz name'           | 'x.tar.gz'    | null                                                         | true
+        'list unreadable, .lzf name'              | 'x.lzf'       | null                                                         | false
+        'list readable without it, .tar.gz name'  | 'gone.tar.gz' | '[]'                                                         | true
     }
 
     def "fullRestore on a database backup is refused before anything is sent"() {
@@ -832,9 +861,7 @@ class ToolBackupSpec extends ToolSpecBase {
 
     def "an unknown fullRestore field and deleteExistingFiles without restoreFiles are refused before anything is sent"() {
         given:
-        enableWrite()
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"full_x.tar.gz","fullBackup":true,"fileSize":"7 MB"}]' }
-        def seen = stubFullRestore()
+        stubFullRestore()
 
         when:
         script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'full_x.tar.gz', confirm: true, fullRestore: opts])
@@ -842,7 +869,7 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         def ex = thrown(IllegalArgumentException)
         ex.message.contains(msg)
-        seen.download == null
+        !hubGet.calls.any { it.path in ['/hub2/inspectSavedFullLocalBackup', '/hub2/restoreFullLocalBackup'] }
 
         where:
         opts                          | msg
@@ -853,16 +880,14 @@ class ToolBackupSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "a Z-Wave mismatch from the full restore is reported with its remedy: #flag"() {
         given:
-        enableWrite()
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"full_x.tar.gz","fullBackup":true,"fileSize":"7 MB"}]' }
-        stubFullRestore()
-        hubGet.register('/hub2/restoreFullLocalBackup') { params -> body }
+        stubFullRestore(FULL_HELD, body)
 
         when:
         def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'full_x.tar.gz', confirm: true])
 
         then:
         r.success == false
+        r.note.startsWith('Nothing was restored.')
         r.note.contains(remedy)
 
         where:
@@ -875,9 +900,7 @@ class ToolBackupSpec extends ToolSpecBase {
     @spock.lang.Unroll
     def "the full-backup route reaches a client through the gateway and flat dispatch (useGateways=#useGateways)"() {
         given:
-        enableWrite()
         settingsMap.useGateways = useGateways
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"full_x.tar.gz","fullBackup":true,"fileSize":"7 MB"}]' }
         stubFullRestore()
 
         when:
@@ -927,67 +950,126 @@ class ToolBackupSpec extends ToolSpecBase {
         thrown(IllegalArgumentException)
     }
 
-    def "scope=hub_cloud without a password sends an empty one, and a refusal names the password"() {
+    def "scope=hub_cloud prepares the backup, then restores it with the hub's token and the fullRestore choices"() {
         given:
         enableWrite()
-        def q = [:]
-        hubGet.register('/hub2/restoreCloudBackup') { params -> q.putAll(params ?: [:]); '{"success":false,"message":"Wrong password"}' }
+        hubGet.register('/hub2/restoreCloudBackup') { params -> RESTORED }
+
+        when:
+        def r = script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true, fullRestore: opts])
+
+        then:
+        r.success == true
+        r.type == 'hub-db'
+        r.location == 'hub_cloud'
+        r.restored == [database: true, zigbee: opts != null, zwave: opts != null, files: opts != null]
+        posts*.subMap(['path', 'body', 'query']) == [[path: '/hub2/prepareCloudRestore', body: null, query: [fileName: 'cloud/abc.lzf']]]
+        restoreQuery('/hub2/restoreCloudBackup').findAll { it.key != 't' } ==
+            [fileName: 'cloud/abc.lzf', restorePassword: '', restoreToken: 'tok-1', restoreZb: opts != null, restoreZw: opts != null, restoreFiles: opts != null,
+             deleteExistingFiles: opts != null, suppressZWaveFirmwareMismatchHubNewer: opts != null]
+
+        where:
+        opts << [null, [restoreZigbee: true, restoreZwave: true, restoreFiles: true, deleteExistingFiles: true, allowZwaveFirmwareMismatch: true]]
+    }
+
+    @spock.lang.Unroll
+    def "the cloud password is sent only for a protected backup (protected=#locked, given=#given)"() {
+        given:
+        enableWrite()
+        postReplies['/hub2/prepareCloudRestore'] = { PREPARED + [passwordProtected: locked] }
+
+        when:
+        def r = script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true] + (given ? [cloudBackupPassword: given] : [:]))
+
+        then: 'a protected backup without a password is refused, and its prepared restore dropped'
+        r.success == (sent != null)
+        restoreQuery('/hub2/restoreCloudBackup')?.restorePassword == sent
+        posts.findAll { it.path == '/hub2/discardPreparedCloudRestore' }*.query == (sent == null ? [[restoreToken: 'tok-1']] : [])
+        sent != null || (r.error == 'This cloud backup is password-protected.' && r.note == 'Nothing was restored. Retry with cloudBackupPassword.')
+
+        where:
+        locked | given || sent
+        true   | 'pw'  || 'pw'
+        true   | null  || null
+        false  | 'pw'  || ''
+    }
+
+    @spock.lang.Unroll
+    def "a cloud backup the hub cannot prepare is not restored: #label"() {
+        given:
+        enableWrite()
+        postReplies['/hub2/prepareCloudRestore'] = reply
+
+        when:
+        def r = script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/nope', confirm: true])
+
+        then:
+        r.success == false
+        r.error == error
+        r.note == "Nothing was restored. Check the path with hub_list_backups(scope='hub_cloud')."
+        !r.containsKey('restored')
+        script._writeOutcome(r).outcome == 'failed'
+        posts*.path == ['/hub2/prepareCloudRestore']
+        !hubGet.calls.any { it.path == '/hub2/restoreCloudBackup' }
+
+        where:
+        label             | reply                                                                                                        | error
+        'an unknown path' | { [success: false, message: 'Could not determine the size of the selected cloud backup.'] }                  | 'Could not determine the size of the selected cloud backup.'
+        'an HTTP error'   | { throw new support.HubHttpException(500, 'Server Error', [message: 'cloud down']) }                         | 'cloud down'
+        'no token'        | { [success: true, message: null, passwordProtected: false] }                                                 | 'The hub did not check the cloud backup.'
+        'an empty answer' | { null }                                                                                                     | 'The hub did not check the cloud backup.'
+    }
+
+    def "a prepared cloud restore the hub will not drop does not hide why it was refused"() {
+        given:
+        enableWrite()
+        postReplies['/hub2/prepareCloudRestore'] = { PREPARED + [passwordProtected: true] }
+        postReplies['/hub2/discardPreparedCloudRestore'] = { throw new SocketTimeoutException('Read timed out') }
+        def warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'warn') warnings << message }
 
         when:
         def r = script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
 
         then:
-        q.restorePassword == ''
-        r.success == false
-        r.error == 'Wrong password'
-        r.note.contains('cloudBackupPassword if the backup has one')
-        r.note.startsWith('Nothing was restored')
-        !r.containsKey('restoredParts')
-        script._writeOutcome(r).outcome == 'failed'
+        r.error == 'This cloud backup is password-protected.'
+        warnings == ['prepared cloud restore not discarded: Read timed out']
+    }
+
+    def "the cloud check and the restore together fit a background worker's 3-minute lease"() {
+        given:
+        enableWrite()
+
+        when:
+        script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', confirm: true])
+
+        then:
+        posts[0].timeout + hubGet.timeouts[hubGet.calls.findIndexOf { it.path == '/hub2/restoreCloudBackup' }] < 180
     }
 
     @spock.lang.Unroll
-    def "a failed #kind restore names the parts the hub reports as restored"() {
-        given:
-        enableWrite()
-        def answer = { params -> '{"success":false,"message":"Restore failed","database":true,"zigbee":false,"zwave":false,"fileManager":true}' }
+    def "a failed #kind restore gives the hub's message and none of its part flags"() {
+        given: 'the database was replaced although success is false; the flags can also be left over from an earlier restore'
+        stubFullRestore()
+        String message = 'The hub database was restored and the hub will reboot. Missing Zigbee backup property: zb.channel'
+        def answer = { params -> groovy.json.JsonOutput.toJson([success: false, message: message, database: true, zigbee: false, zwave: true, fileManager: true]) }
         hubGet.register('/hub2/restoreCloudBackup', answer)
         hubGet.register('/hub2/restoreFullLocalBackup', answer)
-        script.metaClass._probeUrl = { String u, long cap -> [size: 4L] }
-        script.metaClass._fetchBytesFromUrl = { String u, long cap -> ([0x1f, 0x8b, 8, 0] as byte[]) }
-        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> [success: true] }
 
         when:
         def r = script.toolRestoreItemBackup(args + [confirm: true])
 
         then:
         r.success == false
-        r.error == 'Restore failed'
-        r.restoredParts == ['database', 'File Manager files']
-        script._writeOutcome(r).outcome == 'partial'
-        r.note.contains('database, File Manager files')
+        r.error == message
+        r.keySet() == ['success', 'type', 'location', 'error', 'note'] as Set
+        r.note.contains('check the hub before retrying')
         !r.note.contains('Nothing was restored')
 
         where:
         kind    | args
         'cloud' | [scope: 'hub_cloud', path: 'cloud/abc.lzf']
-        'full'  | [scope: 'hub_uploaded', backupUrl: 'https://h/x/full.tar.gz']
-    }
-
-    def "scope=hub_cloud with path + password succeeds (sends fileName + restorePassword)"() {
-        given:
-        enableWrite()
-        def q = [:]
-        hubGet.register('/hub2/restoreCloudBackup') { params -> q.putAll(params ?: [:]); '{"success":true}' }
-
-        when:
-        def r = script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/abc.lzf', cloudBackupPassword: 'pw', confirm: true])
-
-        then:
-        r.success == true
-        r.location == 'hub_cloud'
-        q.fileName == 'cloud/abc.lzf'        // the cloud backup is identified by its path, sent as fileName
-        q.restorePassword == 'pw'            // NOT "p"
+        'full'  | [scope: 'hub_local', fileName: 'full_x.tar.gz']
     }
 
     def "an invalid restore scope throws"() {
@@ -1230,17 +1312,54 @@ class ToolBackupSpec extends ToolSpecBase {
         r.note != null
     }
 
-    def "a list with a failing hub-DB source surfaces hubBackupErrors + partial (never silently complete)"() {
+    @spock.lang.Unroll
+    def "a list with a failing hub-DB source surfaces hubBackupErrors + partial: #label"() {
         given:
-        hubGet.register('/hub2/cloudBackups') { params -> throw new RuntimeException('cloud unreachable') }
+        hubGet.register(path) { params -> answer.call() }
 
         when:
         def r = script.toolListItemBackups([scope: 'hub'])
 
-        then:
-        r.hubLocalBackups != null            // the local store still returned
-        r.hubBackupErrors.any { it.contains('cloud') }
+        then: 'the other store is still listed, and the failed one is not shown as empty'
+        r.hubBackupErrors == [error]
         r.partial == true
+        r.hubLocalBackups?.size() == (error.startsWith('local') ? null : 1)
+        r.hubCloudBackups?.size() == (error.startsWith('cloud') ? null : 1)
+
+        where:
+        label                       | path                 | answer                                                                                   | error
+        'the cloud read throws'     | '/hub2/cloudBackups' | { throw new support.HubHttpException(500, 'Server Error', [message: 'cloud down']) }     | 'cloud: cloud down'
+        'the cloud answers a reason' | '/hub2/cloudBackups' | { '{"message":"Cloud is unreachable.","backups":[]}' }                                 | 'cloud: Cloud is unreachable.'
+        'no cloud list'             | '/hub2/cloudBackups' | { '<html>login</html>' }                                                                 | 'cloud: the hub did not return its cloud backup list'
+        'a null cloud list'         | '/hub2/cloudBackups' | { '{"message":null}' }                                                                   | 'cloud: the hub did not return its cloud backup list'
+        'no local list'             | '/hub2/localBackups' | { '<html>login</html>' }                                                                 | 'local: the hub did not return its local backup list'
+    }
+
+    @spock.lang.Unroll
+    def "a cloud list answering message #message is read"() {
+        given:
+        hubGet.register('/hub2/cloudBackups') { params -> groovy.json.JsonOutput.toJson([message: message, backups: []]) }
+
+        when:
+        def r = script.toolListItemBackups([scope: 'hub_cloud'])
+
+        then:
+        r.hubCloudBackups == []
+        !r.containsKey('hubBackupErrors')
+
+        where:
+        message << [null, '', ' ']
+    }
+
+    def "the schedule block says how the last cloud backup ended"() {
+        given:
+        hubGet.register('/hub2/backup/json') { params ->
+            '{"localBackupFrequency":1,"cloudBackupFrequency":7,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"lastCloudBackupSuccess":true,"lastCloudBackupDegraded":false,"lastCloudBackupMessage":"Cloud backup successful"}'
+        }
+
+        expect:
+        script.toolListItemBackups([scope: 'hub_cloud']).schedule.subMap(['lastCloudBackupSuccess', 'lastCloudBackupDegraded', 'lastCloudBackupMessage']) ==
+            [lastCloudBackupSuccess: true, lastCloudBackupDegraded: false, lastCloudBackupMessage: 'Cloud backup successful']
     }
 
     def "scope=hub lists BOTH DB stores and omits the source section"() {
@@ -1311,39 +1430,91 @@ class ToolBackupSpec extends ToolSpecBase {
         'a new one replaces the stored one'   | 7        | 's3cret'  | [cloudBackupPassword: 'new']                           || 7         | 'new'
     }
 
-    def "a create that never confirms returns success:false and does NOT stamp the destructive-confirm gate"() {
+    @spock.lang.Unroll
+    def "a backup (full=#full, background=#background) waits for the hub's answer and stamps the gate"() {
         given:
-        settingsMap.enableWrite = true            // Write master on, but NO prior backup stamp
-        stateMap.remove('lastBackupTimestamp')
-        // The hub lists the new entry while it is still writing the file, so it is not proof yet.
-        hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":true,"cloudBackupInProgress":false}' }
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        r.success == false
-        r.confirmed == false
-        r.outcome == 'unknown'                    // it may still be running, so the write log must not say failed
-        stateMap.lastBackupTimestamp == null      // the 24h gate is NOT satisfied by an unverified backup
-        r.note.toLowerCase().contains('not')
-        triggers.size() == 1
-    }
-
-    def "a backup the hub failed to write is not a success, although the hub reports no backup in progress"() {
-        given: 'an idle status and a list that gains nothing, as when the hub cannot write the file'
         settingsMap.enableWrite = true
         stateMap.remove('lastBackupTimestamp')
-        backupLands = false
+        if (background) script.@mrtrWorkerSliceStartedAt = 1L
 
         when:
-        def r = script.toolCreateHubBackup([confirm: true])
+        def r = script.toolCreateHubBackup([confirm: true] + (full ? [full: true] : [:]))
+
+        then:
+        posts == [[path: '/hub2/createLocalBackup', body: null, timeout: timeout, query: [full: full]]]
+        hubGet.calls.isEmpty()
+        r.success == true
+        r.full == (full ?: null)
+        r.scheduleUpdated == false
+        r.message == (full ? 'Full local backup created.' : 'Hub backup created successfully')
+        stateMap.lastBackupTimestamp == 1234567890000L
+
+        cleanup:
+        script.@mrtrWorkerSliceStartedAt = null
+
+        where:
+        full  | background || timeout
+        false | false      || 57
+        true  | false      || 57
+        false | true       || 150
+        true  | true       || 150
+    }
+
+    @spock.lang.Unroll
+    def "a backup the hub refuses gives the hub's reason and leaves the gate unstamped: #label"() {
+        given:
+        settingsMap.enableWrite = true
+        stateMap.remove('lastBackupTimestamp')
+        postReplies['/hub2/createLocalBackup'] = reply
+
+        when:
+        def r = script.toolCreateHubBackup([confirm: true] + args)
 
         then:
         r.success == false
-        r.confirmed == false
-        r.error.contains('no finished new entry')
+        !r.containsKey('outcome')
+        r.error == error
+        r.note.startsWith('Nothing was backed up')
+        r.note.contains('without full') == (args.full == true)
+        r.scheduleUpdated == (args.schedule != null)
+        script._writeOutcome(r).outcome == (args.schedule ? 'partial' : 'failed')
         stateMap.lastBackupTimestamp == null
+
+        where:
+        label                          | args                            | reply                                                                                                              | error
+        'another one is running'       | [:]                             | { [success: false, message: 'Backup or restore is already in progress. Please wait and try again.'] }             | 'Backup or restore is already in progress. Please wait and try again.'
+        'no subscription'              | [full: true]                    | { [success: false, message: 'Full local backup is not available on this hub.'] }                                  | 'Full local backup is not available on this hub.'
+        'after the schedule was saved' | [schedule: [hour: 3]]           | { [success: false, message: 'Backup or restore is already in progress. Please wait and try again.'] }             | 'Backup or restore is already in progress. Please wait and try again.'
+        'no reason'                    | [:]                             | { [success: false, message: null] }                                                                                | 'The hub did not report success.'
+        'an HTTP 403'                  | [:]                             | { throw new support.HubHttpException(403, 'Forbidden', [message: 'not allowed']) }                                 | 'The hub refused the backup: not allowed'
+        'a 403 after a saved schedule' | [full: true, schedule: [hour: 3]] | { throw new support.HubHttpException(403, 'Forbidden', [message: 'not allowed']) }                              | 'The hub refused the backup: not allowed'
+    }
+
+    @spock.lang.Unroll
+    def "a backup the hub does not confirm is an unknown outcome and leaves the gate unstamped: #label"() {
+        given:
+        settingsMap.enableWrite = true
+        stateMap.remove('lastBackupTimestamp')
+        postReplies['/hub2/createLocalBackup'] = reply
+
+        when:
+        def r = script.toolCreateHubBackup([confirm: true, schedule: [hour: 3]])
+
+        then:
+        r.success == false
+        r.error == error
+        r.scheduleUpdated == true
+        script._writeOutcome(r).outcome == 'unknown'
+        r.note.contains("hub_list_backups(scope='hub_local')")
+        r.note.contains('before retrying')
+        stateMap.lastBackupTimestamp == null
+
+        where:
+        label           | reply                                                                                   | error
+        'no answer'     | { throw new SocketTimeoutException('Read timed out') }                                  | 'The hub did not confirm the backup: Read timed out'
+        'an HTTP 500'   | { throw new support.HubHttpException(500, 'Server Error', [message: 'disk broke']) }    | 'The hub did not confirm the backup: disk broke'
+        'an HTML page'  | { [_unparseable: true, message: 'hub returned a non-JSON body'] }                       | "The hub did not confirm the backup: the hub's answer was not readable"
+        'an empty body' | { null }                                                                                | "The hub did not confirm the backup: the hub's answer was not readable"
     }
 
     def "a blank cloud password is refused before any hub call"() {
@@ -1355,126 +1526,6 @@ class ToolBackupSpec extends ToolSpecBase {
         ex.message.contains('cloudBackupPassword is blank')
         posted.isEmpty()
         hubGet.calls.isEmpty()
-    }
-
-    // -------- issue #361: list-based completion + mockEpoch lever --------
-
-    @spock.lang.Unroll
-    def "a create confirms via a NEW entry in the hub's backup list during a cloud upload (issue #361, backupInProgress=#local)"() {
-        given:
-        settingsMap.enableWrite = true
-        stateMap.remove('lastBackupTimestamp')
-        // Hub Protect upload in progress: statusJson never settles (the pre-#361 wedge). The hub's own page
-        // counts a local backup as running only when backupInProgress is true without cloudBackupInProgress.
-        hubGet.register('/hub/backup/statusJson') { params -> "{\"backupInProgress\":${local},\"cloudBackupInProgress\":true}".toString() }
-        // First read = pre-trigger snapshot (old entry only); later reads show the new backup file
-        int listReads = 0
-        hubGet.register('/hub2/localBackups') { params ->
-            listReads++
-            listReads == 1 ? '[{"name":"old.lzf","createTimeOrig":"2026-06-01T00:00:00+0000"}]'
-                           : '[{"name":"old.lzf","createTimeOrig":"2026-06-01T00:00:00+0000"},{"name":"new.lzf","createTimeOrig":"2026-06-02T00:00:00+0000"}]'
-        }
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        r.success == true
-        r.confirmed == true
-        stateMap.lastBackupTimestamp != null      // the 24h gate IS satisfied: the backup file exists
-
-        where:
-        local << [false, true]
-    }
-
-    def "a create with an unsettled cloud upload and NO new list entry stays unconfirmed and unstamped"() {
-        given:
-        settingsMap.enableWrite = true
-        stateMap.remove('lastBackupTimestamp')
-        hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":true}' }
-        backupLands = false
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        r.success == false
-        r.confirmed == false
-        stateMap.lastBackupTimestamp == null
-        r.error.toLowerCase().contains('did not confirm')
-    }
-
-    def "a listed new backup is not confirmed while statusJson is unreadable"() {
-        given:
-        settingsMap.enableWrite = true
-        stateMap.remove('lastBackupTimestamp')
-        hubGet.register('/hub/backup/statusJson') { params -> '<html>login</html>' }
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        r.success == false
-        r.confirmed == false
-        stateMap.lastBackupTimestamp == null
-        r.error.contains('statusJson was unreadable')
-    }
-
-    // Virtual clock (mirrors ToolPollComparatorStableSpec): pauseExecution advances the clock by
-    // advanceMs (more than the requested pause = simulated slow rounds); now() reads it via the
-    // base mock's NOW_OVERRIDE holder, which HarnessSpec.setup() resets.
-    private List installVirtualClock(long start, long advanceMs) {
-        def clock = [start]
-        script.metaClass.pauseExecution = { long ms -> clock[0] = clock[0] + advanceMs }
-        NOW_OVERRIDE.set({ clock[0] })
-        return clock
-    }
-
-    @spock.lang.IgnoreIf({ System.getProperty('harnessStrictMetaClass') == 'true' })  // virtual clock needs the pauseExecution metaClass override + NOW_OVERRIDE, which the strict-metaClass groovy2x lane disallows; full coverage runs in the primary test lanes
-    def "the confirm loop is wall-clock capped: slow rounds exit early instead of grinding all 20 iterations"() {
-        given: 'a virtual clock where each round costs 30s (slow status/list reads on a loaded hub)'
-        settingsMap.enableWrite = true
-        stateMap.remove('lastBackupTimestamp')
-        installVirtualClock(1234567890000L, 30000L)
-        hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":true,"cloudBackupInProgress":false}' }
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true])
-
-        then: 'the ~57s cap ends the loop on round 2 -- not the 20-iteration count'
-        r.success == false
-        r.confirmed == false
-        stateMap.lastBackupTimestamp == null
-        r.error.contains('did not confirm')
-        hubGet.calls.count { it.path == '/hub/backup/statusJson' } == 2
-    }
-
-    @spock.lang.Unroll
-    def "a create whose PRE-trigger list read failed only confirms on an entry newer than the trigger window (#label)"() {
-        given: 'preEpoch is null (unreadable pre-trigger list), so only a fresh-looking entry may confirm'
-        settingsMap.enableWrite = true
-        stateMap.remove('lastBackupTimestamp')
-        hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":true}' }
-        int listReads = 0
-        hubGet.register('/hub2/localBackups') { params ->
-            listReads++
-            // fixed harness now() = 1234567890000 (2009-02-13T23:31:30Z); the window is confirmT0-60s
-            listReads == 1 ? '<html>login</html>'
-                           : """[{"name":"new.lzf","createTimeOrig":"${listedAt}"}]""".toString()
-        }
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        r.success == confirms
-        r.confirmed == confirms
-        (stateMap.lastBackupTimestamp != null) == confirms
-
-        where:
-        label          | listedAt                   || confirms
-        '30 s old'     | '2009-02-13T23:31:00+0000' || true
-        'an hour old'  | '2009-02-13T22:31:00+0000' || false
     }
 
     def "mock=true with mockEpoch stamps the given epoch (developer-mode test lever)"() {
@@ -1514,6 +1565,7 @@ class ToolBackupSpec extends ToolSpecBase {
 
         then:
         mcpDriver.parseInner(resp).success == true
+        posts*.path == ['/hub2/createLocalBackup']
     }
 
     def "hub_delete_backup via dispatch refuses the removed location argument by name"() {

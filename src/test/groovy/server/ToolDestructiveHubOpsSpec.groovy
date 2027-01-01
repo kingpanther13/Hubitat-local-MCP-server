@@ -28,18 +28,15 @@ import support.ToolSpecBase
  */
 class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
-    // asynchttpGet/pauseExecution are AppExecutor API methods: metaClass stubbing silently
+    // pauseExecution and httpPost are AppExecutor API methods: metaClass stubbing silently
     // no-ops for those, and the shared per-spec-class mock only honors interactions declared
     // in setupSpec (the additive-stub pattern; see HarnessSpec's buildAppExecutorMock note).
-    @spock.lang.Shared
-    List asyncCalls = []
     @spock.lang.Shared
     Closure httpPostHandler = null
 
     def setupSpec() {
         appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
         appExecutor.getApp() >> new support.TestChildApp(id: 1L, label: 'MCP')
-        appExecutor.asynchttpGet(*_) >> { args -> asyncCalls << [cb: args[0], params: args[1]] }
         appExecutor.pauseExecution(_) >> null
         appExecutor.httpPost(_, _) >> { args -> if (httpPostHandler) httpPostHandler.call(args[0], args[1]) }
     }
@@ -227,18 +224,28 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         stateMap.lastBackupTimestamp == null      // a stale list entry must NOT stamp the gate
     }
 
-    def "the fallback skips entries with a missing or unreadable createTimeOrig"() {
+    @spock.lang.Unroll
+    def "the fallback skips entries with a missing or unreadable createTimeOrig, and warns when none is readable (#label)"() {
         given:
         settingsMap.enableWrite = true
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"junk.lzf"},{"name":"b.lzf","createTimeOrig":"soon"},{"name":"a.lzf","createTimeOrig":"2009-02-13T20:00:00+0000"}]' }
+        hubGet.register('/hub2/localBackups') { params -> list }
         script.metaClass._hubReboot = { boolean rebuild, boolean purge -> 'ok' }
+        def warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'warn') warnings << message }
 
         when:
-        def result = script.toolRebootHub([confirm: true])
+        def response = mcpDriver.callTool('hub_reboot', [confirm: true])
 
         then:
-        result.success == true
-        stateMap.lastBackupTimestamp == 1234555200000L
+        (response.result.isError != true) == open
+        stateMap.lastBackupTimestamp == (open ? 1234555200000L : null)
+        warnings.findAll { it.contains('no parseable createTimeOrig') }.size() == (warned ? 1 : 0)
+
+        where:
+        label           | list                                                                                                                        || open  | warned
+        'one readable'  | '[{"name":"junk.lzf"},{"name":"b.lzf","createTimeOrig":"soon"},{"name":"a.lzf","createTimeOrig":"2009-02-13T20:00:00+0000"}]' || true  | false
+        'none readable' | '[{"name":"junk.lzf"},{"name":"b.lzf","createTimeOrig":"soon"}]'                                                          || false | true
+        'an empty list' | '[]'                                                                                                                        || false | false
     }
 
     def "a malformed backup list leaves the gate closed"() {
@@ -254,58 +261,20 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         ex.message.contains('BACKUP REQUIRED')
     }
 
-    // -------- toolCreateHubBackup (async trigger; never slurps the .lzf) --------
-
-    def "hub_create_backup triggers /hub/backupDB asynchronously and confirms from the hub's backup list"() {
-        given:
-        settingsMap.enableWrite = true
-        asyncCalls.clear()
-        hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":false}' }
-        hubGet.register('/hub2/localBackups') { params -> asyncCalls ? '[{"name":"new.lzf","createTimeOrig":"2009-02-13T23:31:00+0000"}]' : '[]' }
-
-        when:
-        def result = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        asyncCalls.size() == 1
-        asyncCalls[0].params.path == '/hub/backupDB'    // the hub creates the backup...
-        asyncCalls[0].params.query == [fileName: 'latest']
-        asyncCalls[0].cb == 'backupResponseSink'        // ...and the .lzf body is discarded, never read here
-        result.success == true
-        result.confirmed == true
-        stateMap.lastBackupTimestamp != null
-    }
-
-    def "hub_create_backup does NOT satisfy the destructive-confirm gate when completion is unconfirmed"() {
-        given:
-        settingsMap.enableWrite = true
-        asyncCalls.clear()
-        stateMap.remove('lastBackupTimestamp')
-        // Neither statusJson nor the backup list is readable here -> never confirmed. An unverified
-        // backup must report failure and leave the 24h gate UNSTAMPED (else destructive ops could run
-        // believing a recovery point exists when it may not -- a silent failure).
-
-        when:
-        def result = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        result.success == false
-        result.confirmed == false
-        stateMap.lastBackupTimestamp == null
-        result.error.toLowerCase().contains('could not be confirmed')
-    }
+    // -------- toolCreateHubBackup mock lever (real backups: ToolBackupSpec) --------
 
     def "hub_create_backup mock=true stamps the gate record without any backup work (developer mode)"() {
         given:
         settingsMap.enableWrite = true
         settingsMap.enableDeveloperMode = true
-        asyncCalls.clear()
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> posts << path; [success: true] }
 
         when:
         def result = script.toolCreateHubBackup([confirm: true, mock: true])
 
         then:
-        asyncCalls.isEmpty()                       // no /hub/backupDB trigger at all
+        posts.isEmpty()
         result.success == true
         result.mocked == true
         result.message.contains('MOCK')

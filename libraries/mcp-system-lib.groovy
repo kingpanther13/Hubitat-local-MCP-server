@@ -1982,7 +1982,7 @@ def toolSetHsm(args) {
     }.call(null)
 }
 
-// hub_create_backup (toolCreateHubBackup) + backupResponseSink moved to McpItemBackupsLib
+// hub_create_backup (toolCreateHubBackup) lives in McpItemBackupsLib
 // (issue #259 item #1: the whole hub-DB backup domain — create/list/restore/delete/schedule/upload
 // — is consolidated there under the hub_manage_backup gateway).
 

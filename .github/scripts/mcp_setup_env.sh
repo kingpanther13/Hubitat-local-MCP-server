@@ -79,7 +79,7 @@ echo "::notice::E2E hub firmware=${FW_VERSION} model=${HUB_MODEL} mcpServerVersi
 # run leaves the gate unsatisfied and configure fails ("BACKUP REQUIRED: No hub backup found within
 # the last 24 hours") before the test run ever gets to stamp it. Stamping here makes configure
 # self-sufficient regardless of the gap. The MOCK backup stamps only the 24h gate record, no real
-# backupDB write; a real backup is the fallback when the mock is refused.
+# hub backup; a real backup is the fallback when the mock is refused.
 echo "Stamping a backup to satisfy the destructive-confirm 24h gate before enabling toggles..."
 # bestPracticeKey on both: hub_create_backup is a WRITE, and the #299 gate ships ON. The runner
 # pins it off, but only AFTER this step -- so a run that died between the test that re-enables the
@@ -115,7 +115,7 @@ backup_rpc() {
 }
 BACKUP_RESP="$(mcp_call "$(backup_rpc true)" hub_create_backup 2>/dev/null || true)"
 if printf '%s' "$BACKUP_RESP" | jq -e '.result.content[0].text | fromjson | .success == true' >/dev/null 2>&1; then
-  echo "  Backup gate stamped (MOCK -- no real backupDB write)."
+  echo "  Backup gate stamped (MOCK -- no real backup made)."
 else
   echo "::notice::Mock backup refused -- falling back to a real backup."
   REAL_BACKUP_RESP="$(mcp_call "$(backup_rpc false)" hub_create_backup 2>/dev/null || true)"

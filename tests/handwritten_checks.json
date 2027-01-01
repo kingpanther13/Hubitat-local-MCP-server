@@ -33,7 +33,6 @@
   "_guideHeadingSections | /\\bhub_\\w+/": "arg",
   "_guideSectionForTool | (t in ['hub_write_file', 'hub_delete_file']": "arg",
   "_hubToolNumber | /^[0-9]$/": "arg",
-  "_latestLocalHubBackupEpoch | (!(kind in [\"any\", \"database\", \"full\"]": "arg",
   "_hubErrorMessage | /(?s)<h2>(HTTP ERROR.*?)<\\/h2>/": "reads-hub",
   "_loadGuardThresholdPct | /(\\d+)/": "reads-hub",
   "_modernEraVersion | /\\d{4}-\\d{2}-\\d{2}/": "arg",

@@ -238,6 +238,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         result.partial == false
         result.sourceFile == 'invalid-rule.json'
         result.error
+        result.note.contains('hub_list_files') && result.note.contains('hub_get_rule')
         events.empty
         where:
         contents << ['{', '[]', '{"captureFormat":"native-rule-edit-v1"}']

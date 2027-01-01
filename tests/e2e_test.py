@@ -14768,7 +14768,7 @@ def updated() {}
     @test("system_tools")
     def test_hub_backup_reads(self) -> None:
         # NON-DESTRUCTIVE coverage only for the hub-DB backup surface (issue #259 item #1).
-        # Per owner direction no hub-DB backup is ever restored, deleted or uploaded and no schedule
+        # Per owner direction no real hub-DB backup is ever restored, deleted or uploaded and no schedule
         # is saved here -- a hub-DB restore wipes + reboots the e2e hub. ToolBackupSpec proves those
         # paths against the mocked hub. Here: the read scopes of hub_list_backups (empty lists are
         # fine) and the refusals, which change nothing.
@@ -14826,6 +14826,13 @@ def updated() {}
         unlisted = self.client.call_tool_failure("hub_manage_backup", {"tool": "hub_delete_backup", "args": {
             "scope": "hub_local", "fileName": f"{PREFIX}no_such_backup.lzf", "confirm": True}})
         assert "is in the hub's local backup list" in str(unlisted.get("error")), f"unlisted backup: {unlisted}"
+        # A restore is checked by the hub first, so a backup it does not have is refused before anything is restored.
+        for location, error in (
+                ({"scope": "hub_local", "fileName": f"full_{PREFIX}no_such_backup.tar.gz"}, "no longer available"),
+                ({"scope": "hub_cloud", "path": f"{PREFIX}no_such_backup", "fullRestore": {"restoreFiles": True}}, "selected cloud backup")):
+            unknown = self.client.call_tool_failure("hub_manage_backup", {"tool": "hub_restore_backup", "args": {**location, "confirm": True}})
+            assert error in str(unknown.get("error")) and "Nothing was restored" in str(unknown.get("note")) \
+                and "restored" not in unknown and "restoredParts" not in unknown, f"restore of an unknown backup: {unknown}"
         # Only a hub that reports no cloud entitlement may be asked: any other would start an upload.
         if (loc.get("schedule") or {}).get("hasCloudBackupEntitlements") is False:
             refused = self.client.call_tool_failure("hub_create_backup", {"cloud": True, "confirm": True})
@@ -14860,13 +14867,13 @@ def updated() {}
         # Firmware 2.5.2 full-backup fields, and the network-share settings without a password.
         assert "hasFullLocalBackup" in sched, f"schedule lacks the 2.5.2 full-backup fields: {sorted(sched)}"
         nb = listing.get("networkBackup")
-        # The hub serves the share settings only with full local backups.
+        # The hub serves the share settings only with full local backups, and refuses with its own reason.
         if sched.get("hasFullLocalBackup") is True:
             assert isinstance(nb, dict) and set(nb) == {"enabled", "networkPath", "username", "passwordSet"}, \
                 f"networkBackup settings unreadable on a hub with full local backups: {nb}"
         elif sched.get("hasFullLocalBackup") is False:
-            assert isinstance(nb, dict) and nb.get("available") is False, \
-                f"a hub without full local backups must say network backups are unavailable: {nb}"
+            assert isinstance(nb, dict) and "subscription required" in str(nb.get("error")) and nb.get("note"), \
+                f"a hub without full local backups must give its reason for refusing the share settings: {nb}"
         assert not any("networkBackup" in str(e) for e in listing.get("hubBackupErrors") or []), \
             f"a network-share read must not mark the listing partial: {listing.get('hubBackupErrors')}"
         self._expect_tool_refusal("hub_create_backup", {"cloudDownload": {"path": "p", "cloudBackupPassword": "x"}, "full": True},
@@ -21521,7 +21528,7 @@ def main() -> None:
             print("Creating hub backup (required by safety checks; last one stale or unknown)...")
             try:
                 # Prefer the MOCK backup: it stamps ONLY the destructive-confirm gate record
-                # (state.lastBackupTimestamp) without touching /hub/backupDB, so the gate stays
+                # (state.lastBackupTimestamp) without making a backup, so the gate stays
                 # satisfied with none of the real backup's hub-heavy load. An older server
                 # (no `mock` arg) ignores it and runs a real backup -- detect that by the
                 # absence of mocked==True in the response and fall back to the real call.
@@ -21529,7 +21536,7 @@ def main() -> None:
                 mocked = mock_result.get("mocked") is True if isinstance(mock_result, dict) else False
                 if mocked:
                     msg = mock_result.get("message", mock_result) if isinstance(mock_result, dict) else mock_result
-                    print(f"  Backup (MOCK -- gate stamped, no real backupDB write): {msg}\n")
+                    print(f"  Backup (MOCK -- gate stamped, no real backup made): {msg}\n")
                 else:
                     print("  Server has no mock-backup support (older build) -- falling back to a REAL backup...")
                     backup_result = client.call_tool("hub_create_backup", {"confirm": True})
