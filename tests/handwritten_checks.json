@@ -157,7 +157,7 @@
   "_bugReportScrubSecrets | /(?i)(?:.*([._ -]))?(?:sig|auth|(key))/": "arg",
   "_bugReportScrubSecrets | /(?i)(?:.*[._ -])?(?:access_?token|signature)|.*authorization/": "arg",
   "_bugReportScrubSecrets | /(?i)\\b(?:Bearer|Basic|Digest|Token)[ \\t]+(?=[A-Za-z0-9._~+\\/=-]*[0-9=+\\/])([A-Za-z0-9._~+\\/=-]{16,})/": "arg",
-  "_bugReportScrubSecrets | /(?i)pass|pwd|psw|pw\\z|(?:wi-?fi|wpa|wep|preshared|network)[._ -]?keys?\\z/": "arg",
+  "_bugReportScrubSecrets | /(?i)pass|pwd|psw|pw\\z|(?:wi[._ -]?fi|wpa|wep|preshared|network)[._ -]?keys?\\z/": "arg",
   "_bugReportScrubSecrets | /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/": "arg",
   "_bugReportScrubSecrets | /\\G${code}(?:\\s*+(?:(?:[,;&]|and\\b)\\s*+)?+${code})*+/": "arg",
   "_bugReportScrubSecrets | /\\G${code}/": "arg",
