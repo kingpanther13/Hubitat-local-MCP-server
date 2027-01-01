@@ -5329,11 +5329,13 @@ private String _bugReportScrubSecrets(String text) {
         List spans = []
         def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
         String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
-        String looseGap = /(?:\\*+')?+(?:[^{}\[\]]|\[[^{}\[\]]{0,64}+\]){0,256}?(?<![\w.-])\\*+'?+/
+        def looseGap = { String stop -> /(?:\\*+')?+(?:(?!(?<![\w.-])\\*+'?+${stop})(?:[^{}\[\]]|\[[^{}\[\]]{0,64}+\])){0,256}+(?<![\w.-])\\*+'?+/ }
         def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
         def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
-        def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
-        def looseName = src =~ /\G${looseGap}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
+        String valueKey = /(?:current)?[vV]alue\\*+'?+\s*+:/
+        String nameKey = /name\\*+'?+\s*+:\s*+\\*+'?+[\w. -]/
+        def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap(valueKey)}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
+        def looseName = src =~ /\G${looseGap(nameKey)}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
         String entryEnd = /,(?![ \t]*+'?+[\w.-]++'?+[ \t]*+:)/
         String inner = /\[[^\[\]{}\r\n]{0,64}+\]|\{[^\[\]{}\r\n]{0,64}+\}/
         def mapValue = src =~ /\G(?:${inner}|[^,\]}\r\n]|[\]}](?![\s,\])}]|\z)|${entryEnd})++/
