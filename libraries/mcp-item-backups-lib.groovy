@@ -1168,11 +1168,12 @@ private Map _listedHubBackup(boolean local, String name) {
 }
 
 // The hub's cloud backup list. A read that failed answers a `message`, which must not pass for an empty list.
+// `account`, the owner's email address, is dropped.
 private List _cloudBackupList() {
     def parsed = _parseJsonOrNull(hubInternalGet("/hub2/cloudBackups", [reload: false]))
     String message = (parsed instanceof Map) ? parsed.message?.toString()?.trim() : null
     if (message || !(parsed instanceof Map) || !(parsed.backups instanceof List)) throw new IllegalStateException(message ?: "the hub did not return its cloud backup list")
-    return parsed.backups
+    return parsed.backups.collect { it instanceof Map ? it.findAll { k, v -> k != "account" } : it }
 }
 
 // A cloud backup's total size, database and files together: [size, thisHub] or [reason: unreadable | notListed | sizeUnknown].

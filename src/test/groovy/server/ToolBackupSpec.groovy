@@ -118,13 +118,13 @@ class ToolBackupSpec extends ToolSpecBase {
         r.schedule.localBackupFrequency == 1
     }
 
-    def "the cloud list passes on what the hub says about each backup"() {
+    def "the cloud list passes on what the hub says about each backup, except the owner's email address"() {
         given: 'the list holds every hub on the account'
         def entry = [path: 'a/uid-1_x', createTime: '2026-06-02', createTimeOrig: '2026-06-02T00:00:00+0000', hubVersion: '2.5.3.161', hubName: 'Home', hubUID: 'uid-1',
                      hasZigbee: false, hasZWave: true, hasFiles: true, thisHub: true]
         def other = [path: 'a/uid-2_x', hubName: 'Home', hubUID: 'uid-2', thisHub: false]
         hubGet.register('/hub2/cloudBackups') { params ->
-            groovy.json.JsonOutput.toJson([backups: [entry + [fileSize: '24 MB'], other + [fileSize: '2 MB']]])
+            groovy.json.JsonOutput.toJson([backups: [entry + [fileSize: '24 MB', account: 'owner@example.com'], other + [fileSize: '2 MB']]])
         }
 
         when:
@@ -1036,7 +1036,7 @@ class ToolBackupSpec extends ToolSpecBase {
         given:
         enableWrite()
         def entry = [path: 'cloud/abc.lzf', hasZigbee: true, thisHub: true]
-        hubGet.register('/hub2/cloudBackups') { params -> groovy.json.JsonOutput.toJson([backups: [entry]]) }
+        hubGet.register('/hub2/cloudBackups') { params -> groovy.json.JsonOutput.toJson([backups: [entry + [account: 'owner@example.com']]]) }
         hubGet.register('/hub2/restoreCloudBackup') { params -> RESTORED }
 
         when:
