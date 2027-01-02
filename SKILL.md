@@ -128,7 +128,7 @@ Manage gateways (`hub_manage_*`, contain at least one write):
 | `hub_manage_variables` | 7 | Hub and rule engine variables (CRUD + connector + Hub Mesh variable share/link/unlink) |
 | `hub_manage_rooms` | 5 | Room CRUD (list, get, create, update name and devices, delete) |
 | `hub_manage_destructive_ops` | 4 | Hub reboot, shutdown, device deletion, and destructive ops by target via `hub_call_destructive_ops` (radio reset/wipe + firmware, network disconnect, cloud-controller disable/enable) (write) |
-| `hub_manage_backup` | 4 | Backup management — list code + whole-hub DB backups (+ auto-backup schedule), get code-backup source, restore (apps/drivers/rule and app snapshots), delete whole-hub DB backups (write) |
+| `hub_manage_backup` | 4 | Backup management — list code + whole-hub DB backups (+ auto-backup schedule), get code-backup source, restore (apps/drivers/libraries/rule and app snapshots), delete whole-hub DB backups (write) |
 | `hub_manage_code` | 10 | Install/update apps+drivers+libraries, install/delete/export HPM-style bundles (delete optionally with the code it delivered), delete item (app/driver/library) (write) |
 | `hub_manage_devices` | 10 | Device command/swap/replace/create/update (writes, incl. Hub Mesh device link/unlink) + list/get devices (with an optional attribute wait), events, Hub Mesh (reads) |
 | `hub_manage_logs` | 3 | Logs page and MCP log read, delete (MCP log, past logs, one scheduled job or every job of one app or device, app or device runtime statistics), MCP log level |
@@ -299,7 +299,7 @@ Exception: `toolCreateHubBackup` checks `confirm` directly without requiring a p
 **`backupItemSource(type, id)`** — Automatic item-level backup for modify/delete operations:
 - Called by `hub_update_app`, `hub_update_driver`, `hub_delete_item` (type=app|driver) before making changes
 - Fetches current source code and saves as a `.groovy` file in the hub's local File Manager via `uploadHubFile()`
-- Metadata (type, id, version, timestamp, fileName, sourceLength, sizeBytes) is indexed in the File Manager file `mcp-backup-index.json` (kept out of app state, since every `atomicState` access parses the whole state blob), keyed by `"app_<id>"`, `"driver_<id>"`, `"library_<id>"`, `"prerestore_<type>_<id>[_undo]"` or `"rm-rule_<id>_<ts>[-<uuid>]"`. A legacy `atomicState.itemBackupManifest` is merged into the file on first access (file entries win) and removed; a missing index is rebuilt from the File Manager listing, adopting older backup files. A listed index that cannot be read is never rebuilt over: the load throws, nothing is cached, and backup reads and backup-taking writes return `success: false`. An unparseable index is copied to `mcp-backup-index.corrupt-<ts>.json` before the rebuild
+- Metadata (type, id, version, timestamp, fileName, sourceLength, sizeBytes) is indexed in the File Manager file `mcp-backup-index.json` (kept out of app state, since every `atomicState` access parses the whole state blob), keyed by `"app_<id>"`, `"driver_<id>"`, `"library_<id>"`, `"prerestore_<type>_<id>[_undo]"` (with `_earlier` added while an older undo copy is held, and left when the restore's outcome is unknown) or `"rm-rule_<id>_<ts>[-<uuid>]"`. A legacy `atomicState.itemBackupManifest` is merged into the file on first access (file entries win) and removed; a missing index is rebuilt from the File Manager listing, adopting older backup files. A listed index that cannot be read is never rebuilt over: the load throws, nothing is cached, and backup reads and backup-taking writes return `success: false`. An unparseable index is copied to `mcp-backup-index.corrupt-<ts>.json` before the rebuild
 - 1-hour window: if a backup of the same item exists within the last hour and is not pending deletion, it is kept (preserves the pre-edit original across a series of edits)
 - No count limit: entries are evicted only when indexed backup bytes exceed the `backupBudgetMb` setting (default 10 MB, clamped to 1..1000000, read from settings on each publication). Over the budget, entries go oldest first across every item and kind (a plain FIFO); only the entry being published and an active restore target are never evicted, so an item's only entry goes when it is the oldest; when those protected entries alone exceed the budget nothing is evicted and the index stays over it until a later publication's eviction reaches them, oldest first. The trimmed index is committed first, then files no entry references are deleted via `deleteHubFile()` (a failed delete leaves an orphan file, never a dangling entry)
 - Not needed for install tools (nothing to lose when creating new)
@@ -308,10 +308,10 @@ Exception: `toolCreateHubBackup` checks `confirm` directly without requiring a p
 
 **Item Backup Tools** (3 tools — reads available under the Read master, restore under the Write master):
 - `hub_list_backups` — lists all backups with metadata (type, id, version, age, size) and direct download URLs
-- `hub_get_backup` — retrieves full source code from a backup via `downloadHubFile()` by key (e.g., `app_123`); returns source inline for files ≤60KB, otherwise provides download URL
-- `hub_restore_backup` — reads backup via `downloadHubFile()` and writes the source through the hub's save endpoint directly (requires the Write master); for app/driver restores, first captures the current source under a distinct pre-restore key (returned as `preRestoreBackup` / `undoHint`). A failed required capture aborts before saving. Only an already-matching retry may succeed without verified undo, with `undoAvailable=false` and a warning. Rule snapshots use their own replay path; library restores use `hub_update_library` with the saved source
-- Every tool response includes `howToRestore` and `manualRestore` instructions for user recovery without MCP
-- All operations are fully local — no cloud involvement
+- `hub_get_backup` — retrieves full source code from a backup via `downloadHubFile()` by key (e.g., `app_123`); returns source inline up to 60,000 characters when the escaped result fits the response limit, otherwise a download URL
+- `hub_restore_backup` — reads backup via `downloadHubFile()` and writes the source through the hub's save endpoint directly (requires the Write master); for app/driver/library restores, first captures the current source under a distinct pre-restore key (returned as `preRestoreBackup` / `undoHint`). A failed required capture aborts before saving. Only an already-matching retry may succeed without verified undo, with `undoAvailable=false` and a warning. Libraries are saved through `/library/saveOrUpdateJson`. Rule snapshots use their own replay path
+- `hub_list_backups` and `hub_get_backup` results say how to restore, with and without MCP
+- Code and rule backups stay on the hub; only the whole-hub scopes reach the Hubitat cloud or a `backupUrl`
 
 **File Manager Tools** (4 tools):
 - `hub_list_files` — lists files via `/hub/fileManager/json` internal API endpoint (size and date as numbers, free space, backup inclusion, one `downloadUrlBase`), optionally narrowed by a `filter` name substring or a `folder` (letters, digits, underscore and hyphen; no spaces or dots: the hub cannot create or list such a folder); available under the Read master
@@ -586,7 +586,6 @@ These are undocumented endpoints on the Hubitat hub at `http://127.0.0.1:8080`:
 | `/driver/ajax/code` with query `id=<id>` | Driver source code (JSON: id, version, source, status; an unknown id answers HTTP 500) |
 | `/hub2/userLibraries` | Installed user libraries (JSON array: id, version, name, namespace, author, description, usedByAppTypes, usedByDeviceTypes, lastModified; `source` is always null) |
 | `/library/list/single/data/<id>` | Single library with full source (JSON array of one: id, version, name, namespace, source, lastModified, usedByDeviceTypes, etc.) |
-| `/hub/backupDB` with query `fileName=latest` | Creates fresh backup and returns .lzf binary |
 | `/hub/fileManager/json` | Lists File Manager files (JSON object: `files` array of name, type, size, date, backupIncluded; `freeSpace`; `backupSelection.excludedFiles`). Accepts `?folder=<path>` |
 | `/hub2/roomsList` | List of rooms as JSON (alternative to `getRooms()` SDK method) |
 | `/logs/past/json` | Hub log buffer as JSON array of tab-delimited strings (chronological order, oldest first — reverse client-side for newest-first). Accepts optional `?type=dev&id=<deviceId>` or `?type=app&id=<appId>` to scope server-side to a single source. |
@@ -603,6 +602,7 @@ These are undocumented endpoints on the Hubitat hub at `http://127.0.0.1:8080`:
 **Write endpoints (POST):**
 | Path | Body | Purpose |
 |------|------|---------|
+| `/hub2/createLocalBackup?full=<bool>` | none | Creates a local backup (database, or full with the subscription). Answers `{success: true}` once it is written; a refusal answers `success: false` with the reason in `message` at once, and nothing is written |
 | `/hub/reboot` | POST JSON `{rebuildDatabase, purgeLogs}` (both optional booleans, the Reboot dialog's advanced options) | Reboot hub |
 | `/hub/shutdown` | none | Shutdown hub |
 | `/hub/zwaveRepair` | none | Start Z-Wave network repair |

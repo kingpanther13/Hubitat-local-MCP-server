@@ -238,6 +238,7 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         result.partial == false
         result.sourceFile == 'invalid-rule.json'
         result.error
+        result.note.startsWith('Nothing was changed.') && result.note.contains('hub_list_files')
         events.empty
         where:
         contents << ['{', '[]', '{"captureFormat":"native-rule-edit-v1"}']
@@ -254,10 +255,22 @@ class NativeRuleExactRestoreSpec extends ToolSpecBase {
         !result.success
         result.partial == false
         result.error.contains("backupKey 'rm-rule_42_saved'")
+        result.note == 'Nothing was changed.'
         reads.empty
         events.empty
         where:
         pending << [true, false]
+    }
+
+    def 'a snapshot file restore that breaks off after it started says the rule may have changed'() {
+        given:
+        script.metaClass.downloadHubFile = { String name -> JsonOutput.toJson(snapshot).getBytes('UTF-8') }
+        script.metaClass._rmRestoreNativeEdit = { Map saved, String key -> throw new IllegalStateException('broke off') }
+        when:
+        def result = script.toolRestoreItemBackup([sourceFile: 'edited-rule.json', confirm: true])
+        then:
+        result.error == 'broke off'
+        result.note.contains('hub_get_rule') && !result.note.contains('Nothing was changed')
     }
 
     def 'an edited snapshot file is not read when the backup index cannot be loaded'() {

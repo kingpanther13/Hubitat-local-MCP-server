@@ -292,7 +292,7 @@ Ten of these tools (the eight `hub_*_custom_rule` tools, `hub_list_captured_stat
 
 | Tool | Description |
 |------|-------------|
-| `hub_create_backup` | Create full hub backup (required before admin writes) |
+| `hub_create_backup` | Create a hub database, full local or cloud backup (destructive tools require a local one within 24 hours) |
 | `hub_update_firmware` | Install the hub's pending platform/firmware update (version/update reads fold into `hub_get_info`) |
 | `hub_report_issue` | Generate comprehensive diagnostic report |
 
@@ -324,7 +324,7 @@ Call a gateway with no arguments to see full parameter schemas. Call with `tool=
 | `hub_get_source` | Get Groovy source code for an app, driver, or library (`type`: "app", "driver", "library"; `id`). Supports chunked reading via `offset`/`length`. |
 | `hub_list_libraries` | List all installed Groovy libraries (id, name, namespace, version, last save time, and the apps and drivers that use each) |
 | `hub_list_bundles` | List installed code bundles — the Bundles page, distinct from Libraries Code (id, name, namespace, contents) |
-| `hub_list_backups` | List auto-created source code backups |
+| `hub_list_backups` | List auto-created code and rule backups, and the hub's own backups |
 | `hub_get_backup` | Get source from a backup |
 | `hub_get_app_config` | Read an installed app's configuration page (Rule Machine, Room Lighting, Basic Rules, HPM, etc.) — sections, inputs, values, and the pages it links to (`page.hrefs`); read a linked page with `pageName`; `includeStatus=true` adds the app's state, event subscriptions and scheduled jobs. Read-only. Read master. |
 | `hub_list_hpm_packages` | List all packages tracked by HPM — name, version, beta flag, author, and full component inventory (apps and drivers with heIDs, bundles, files). Top-level `count` and echoed `hpmAppId`. Auto-discovers HPM's app ID. Pass `includeDrift=true` to also cross-reference HPM-tracked packages against installed apps and drivers (surfacing missing-required components, orphan apps, and orphan drivers under a `drift` key; optional `packageFilter` substring; when a code registry cannot be read the list still returns and `drift` holds `success: false` with the error). Read master. |
@@ -518,10 +518,10 @@ Source code is automatically backed up before any modify/delete operation.
 
 | Tool | Description |
 |------|-------------|
-| `hub_list_backups` | List backups. Default `scope=source` lists auto-created code backups; `scope=hub_local`/`hub_cloud`/`hub`/`all` lists whole-hub database backups and the automatic-backup schedule (cloud password never returned) (also in `hub_read_apps_code`) |
+| `hub_list_backups` | List backups. Default `scope=source` lists auto-created code and rule backups; `scope=hub_local`/`hub_cloud`/`hub`/`all` lists whole-hub database backups and the automatic-backup schedule (cloud password never returned) (also in `hub_read_apps_code`) |
 | `hub_get_backup` | Retrieve source from a code backup (also in `hub_read_apps_code`) |
-| `hub_restore_backup` | Restore app/driver to backed-up version (libraries: see `hub_update_library`). Rule and app snapshots (incl. Visual Rules) recreate a deleted rule or app, except an app type the hub can neither export nor add from a restore: add that one again and set its settings from the backup. |
-| `hub_delete_backup` | Delete a whole-hub database backup (`location`: local or cloud) |
+| `hub_restore_backup` | Restore an app, driver or library to its backed-up version. Rule and app snapshots (incl. Visual Rules) restore in place or recreate a deleted rule or app, except an app type the hub can neither export nor add from a restore: add that one again and set its settings from the backup. The `hub_local`, `hub_cloud` and `hub_uploaded` scopes restore the whole hub database and reboot the hub. |
+| `hub_delete_backup` | Delete a whole-hub database backup (`scope`: hub_local or hub_cloud) |
 
 Whole-hub backup *creation* is the flat core tool `hub_create_backup`.
 
@@ -882,7 +882,7 @@ When you use `hub_update_app`, `hub_update_driver`, `hub_update_library`, or `hu
 **Restore manually (without MCP):**
 1. Go to Hubitat web UI > **Settings** > **File Manager**
 2. Download the exact file reported by `hub_list_backups` for `app_123`. Without MCP, identify `mcp-backup-app-123.groovy` or its `mcp-backup-app-123-<uuid>.groovy` replacement and inspect its source before restoring; an unindexed leftover file may be newer.
-3. Go to **Apps Code** (or **Drivers Code**) > select the app > paste source > **Save**
+3. Go to **Apps Code** (or **Drivers Code**, or **Libraries Code**) > select the item > paste source > **Save**
 
 </details>
 

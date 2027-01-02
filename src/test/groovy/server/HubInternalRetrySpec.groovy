@@ -343,6 +343,25 @@ class HubInternalRetrySpec extends ToolSpecBase {
         sentHeaders?.Cookie == 'JSESSIONID=cached; HUBSESSION=abc'
     }
 
+    def "a POST in a session returns the session the hub opened, and sends the one it is given"() {
+        given:
+        enableHubSecurity()
+        seedCachedCookie('JSESSIONID=cached')
+        def sent = []
+        httpPostHandler = { Map params, Closure cb -> sent << params; cb.call([status: 200, data: '{"success":true}', headers: ['Set-Cookie': 'HUBSESSION=abc; Path=/']]) }
+
+        when:
+        def opened = script.hubInternalPostInSession('/hub2/prepareCloudRestore', [fileName: 'a/b'], null, 300)
+        script.hubInternalPostInSession('/hub2/discardPreparedCloudRestore', [restoreToken: 't'], opened.setCookie)
+
+        then:
+        opened.setCookie == 'HUBSESSION=abc'
+        opened.data == '{"success":true}'
+        sent*.timeout == [300, 30]
+        sent*.query == [[fileName: 'a/b'], [restoreToken: 't']]
+        sent*.headers*.Cookie == ['JSESSIONID=cached', 'JSESSIONID=cached; HUBSESSION=abc']
+    }
+
     def "a struct (form) caller treats a committed 2xx with an unreadable body as success (status + null data), not a failure"() {
         given:
         enableHubSecurity()
@@ -592,6 +611,27 @@ class HubInternalRetrySpec extends ToolSpecBase {
         seen.path == '/device/createVirtual'
         !seen.path.contains('?')
         seen.query == [deviceTypeId: '500', deviceLabel: 'Garage Bridge']
+    }
+
+    def "a JSON POST without a body sends its query, also on the retry after a refused login"() {
+        given:
+        enableHubSecurity()
+        seedCachedCookie('JSESSIONID=stale')
+        List<Map> seen = []
+        httpPostHandler = { Map params, Closure cb ->
+            if (params.path == '/login') return cb.call([headers: ['Set-Cookie': 'JSESSIONID=fresh; Path=/']])
+            seen << params
+            if (seen.size() == 1) throw new FakeHttpException(401)
+            cb.call([status: 200, data: '{"success":true}'])
+        }
+
+        when:
+        def out = script.hubInternalPostJson('/hub2/createLocalBackup', null, 57, false, [full: true])
+
+        then:
+        out == [success: true]
+        seen.size() == 2
+        seen.every { it.path == '/hub2/createLocalBackup' && it.query == [full: true] && it.timeout == 57 && it.body == null }
     }
 
     def "an already-encoded path rides uri, which the platform client takes as is, not path, which it encodes again"() {

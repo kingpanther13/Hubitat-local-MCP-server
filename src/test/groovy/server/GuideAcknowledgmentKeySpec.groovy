@@ -121,7 +121,7 @@ class GuideAcknowledgmentKeySpec extends ToolSpecBase {
         def noHeading = ['hub_set_rule', 'hub_set_native_app', 'hub_set_app_disabled', 'hub_set_rule_private_boolean',
                          'hub_update_device', 'hub_write_file', 'hub_delete_file', 'hub_delete_device', 'hub_delete_room',
                          'hub_delete_item', 'hub_reboot', 'hub_shutdown', 'hub_delete_custom_rule'] as Set
-        def unmapped = ['hub_update_mcp_settings', 'hub_call_gc', 'hub_set_log_level', 'hub_delete_backup'] as Set
+        def unmapped = ['hub_update_mcp_settings', 'hub_call_gc', 'hub_set_log_level'] as Set
         def readOnly = script.getReadOnlyToolNames()
         def writes = script.getAllToolDefinitions().collect { it.name as String }.findAll { !readOnly.contains(it) }
         def headed = { String tool, String section ->

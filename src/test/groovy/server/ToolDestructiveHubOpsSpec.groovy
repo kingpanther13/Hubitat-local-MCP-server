@@ -28,18 +28,15 @@ import support.ToolSpecBase
  */
 class ToolDestructiveHubOpsSpec extends ToolSpecBase {
 
-    // asynchttpGet/pauseExecution are AppExecutor API methods: metaClass stubbing silently
+    // pauseExecution and httpPost are AppExecutor API methods: metaClass stubbing silently
     // no-ops for those, and the shared per-spec-class mock only honors interactions declared
     // in setupSpec (the additive-stub pattern; see HarnessSpec's buildAppExecutorMock note).
-    @spock.lang.Shared
-    List asyncCalls = []
     @spock.lang.Shared
     Closure httpPostHandler = null
 
     def setupSpec() {
         appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
         appExecutor.getApp() >> new support.TestChildApp(id: 1L, label: 'MCP')
-        appExecutor.asynchttpGet(*_) >> { args -> asyncCalls << [cb: args[0], params: args[1]] }
         appExecutor.pauseExecution(_) >> null
         appExecutor.httpPost(_, _) >> { args -> if (httpPostHandler) httpPostHandler.call(args[0], args[1]) }
     }
@@ -227,18 +224,58 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         stateMap.lastBackupTimestamp == null      // a stale list entry must NOT stamp the gate
     }
 
-    def "the fallback skips entries without a createTimeOrig"() {
+    @spock.lang.Unroll
+    def "the fallback skips entries with a missing or unreadable createTimeOrig, and warns when none is readable (#label)"() {
         given:
         settingsMap.enableWrite = true
-        hubGet.register('/hub2/localBackups') { params -> '[{"name":"junk.lzf"},{"name":"a.lzf","createTimeOrig":"2009-02-13T20:00:00+0000"}]' }
+        hubGet.register('/hub2/localBackups') { params -> list }
         script.metaClass._hubReboot = { boolean rebuild, boolean purge -> 'ok' }
+        def warnings = []
+        script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'warn') warnings << message }
 
         when:
-        def result = script.toolRebootHub([confirm: true])
+        def response = mcpDriver.callTool('hub_reboot', [confirm: true])
 
         then:
-        result.success == true
-        stateMap.lastBackupTimestamp == 1234555200000L
+        (response.result.isError != true) == open
+        stateMap.lastBackupTimestamp == (open ? 1234555200000L : null)
+        warnings.findAll { it.contains('no parseable createTimeOrig') }.size() == (warned ? 1 : 0)
+
+        where:
+        label           | list                                                                                                                        || open  | warned
+        'one readable'  | '[{"name":"junk.lzf"},{"name":"b.lzf","createTimeOrig":"soon"},{"name":"a.lzf","createTimeOrig":"2009-02-13T20:00:00+0000"}]' || true  | false
+        'none readable' | '[{"name":"junk.lzf"},{"name":"b.lzf","createTimeOrig":"soon"}]'                                                          || false | true
+        'an empty list' | '[]'                                                                                                                        || false | false
+    }
+
+    @spock.lang.Unroll
+    def "a listed backup the hub is still writing does not open the gate (#label)"() {
+        given: 'hub_create_backup stopped waiting, so nothing is stamped and the unfinished file is listed'
+        settingsMap.enableWrite = true
+        def entries = [[name: 'new.lzf', createTimeOrig: '2009-02-13T23:00:00+0000']] + (older ? [[name: 'older.lzf', createTimeOrig: older]] : [])
+        hubGet.register('/hub2/localBackups') { params -> groovy.json.JsonOutput.toJson(entries) }
+        hubGet.register('/hub/backup/statusJson') { params -> status instanceof Map ? groovy.json.JsonOutput.toJson(status) : { throw new SocketTimeoutException('Read timed out') }() }
+        def reboots = stubReboots()
+
+        when:
+        def response = mcpDriver.callTool('hub_reboot', [confirm: true])
+
+        then:
+        reboots.size() == (stamp ? 1 : 0)
+        stateMap.lastBackupTimestamp == stamp
+        (response.result.isError == true) == !stamp
+        stamp || response.result.content[0].text.contains('the hub is still writing its newest backup')
+        hubGet.calls*.path.findAll { it in ['/hub2/localBackups', '/hub/backup/statusJson'] } == ['/hub2/localBackups', '/hub/backup/statusJson']
+
+        where:
+        label                                 | status                                                    | older                      || stamp
+        'a database backup'                   | [backupInProgress: true]                                  | null                       || null
+        'a full backup'                       | [backupInProgress: false, fullLocalBackupInProgress: true] | null                      || null
+        'the older one is stale'              | [backupInProgress: true]                                  | '2009-02-10T00:00:00+0000' || null
+        'an older finished one still counts'  | [backupInProgress: true]                                  | '2009-02-13T20:00:00+0000' || 1234555200000L
+        'only a cloud backup is running'      | [backupInProgress: false, cloudBackupInProgress: true]    | null                       || 1234566000000L
+        'nothing is running'                  | [backupInProgress: false]                                 | '2009-02-13T20:00:00+0000' || 1234566000000L
+        'the status cannot be read'           | 'timeout'                                                 | null                       || 1234566000000L
     }
 
     def "a malformed backup list leaves the gate closed"() {
@@ -254,57 +291,20 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         ex.message.contains('BACKUP REQUIRED')
     }
 
-    // -------- toolCreateHubBackup (async trigger; never slurps the .lzf) --------
-
-    def "hub_create_backup triggers /hub/backupDB asynchronously and confirms via statusJson"() {
-        given:
-        settingsMap.enableWrite = true
-        asyncCalls.clear()
-        hubGet.register('/hub/backup/statusJson') { params -> '{"backupInProgress":false,"cloudBackupInProgress":false}' }
-
-        when:
-        def result = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        asyncCalls.size() == 1
-        asyncCalls[0].params.path == '/hub/backupDB'    // the hub creates the backup...
-        asyncCalls[0].params.query == [fileName: 'latest']
-        asyncCalls[0].cb == 'backupResponseSink'        // ...and the .lzf body is discarded, never read here
-        result.success == true
-        result.confirmed == true
-        stateMap.lastBackupTimestamp != null
-    }
-
-    def "hub_create_backup does NOT satisfy the destructive-confirm gate when completion is unconfirmed"() {
-        given:
-        settingsMap.enableWrite = true
-        asyncCalls.clear()
-        stateMap.remove('lastBackupTimestamp')
-        // No statusJson registration -> hubInternalGet returns null -> never confirmed. An unverified
-        // backup must report failure and leave the 24h gate UNSTAMPED (else destructive ops could run
-        // believing a recovery point exists when it may not -- a silent failure).
-
-        when:
-        def result = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        result.success == false
-        result.confirmed == false
-        stateMap.lastBackupTimestamp == null
-        result.error.toLowerCase().contains('could not be confirmed')
-    }
+    // -------- toolCreateHubBackup mock lever (real backups: ToolBackupSpec) --------
 
     def "hub_create_backup mock=true stamps the gate record without any backup work (developer mode)"() {
         given:
         settingsMap.enableWrite = true
         settingsMap.enableDeveloperMode = true
-        asyncCalls.clear()
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> posts << path; [success: true] }
 
         when:
         def result = script.toolCreateHubBackup([confirm: true, mock: true])
 
         then:
-        asyncCalls.isEmpty()                       // no /hub/backupDB trigger at all
+        posts.isEmpty()
         result.success == true
         result.mocked == true
         result.message.contains('MOCK')
@@ -317,11 +317,12 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         settingsMap.enableDeveloperMode = false
 
         when:
-        script.toolCreateHubBackup([confirm: true, mock: true])
+        script.toolCreateHubBackup([confirm: true, mock: true, schedule: [hour: 3]])
 
-        then:
+        then: 'refused before the schedule is read or saved'
         def ex = thrown(IllegalArgumentException)
         ex.message.contains('Developer Mode')
+        hubGet.calls.isEmpty()
     }
 
     def "hub_create_backup still requires confirm"() {

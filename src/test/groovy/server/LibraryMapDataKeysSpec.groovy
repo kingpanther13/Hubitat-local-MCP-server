@@ -19,9 +19,9 @@ class LibraryMapDataKeysSpec extends ToolSpecBase {
             : script.toolRestoreItemBackup([backupKey: backupKey, confirm: true])
 
         then:
-        result.error == "No backup found for key '${backupKey}'"
-        result.availableBackups == 'app_123'
-        if (operation == 'restore') assert result.success == false
+        result.error.startsWith("No backup found for key '${backupKey}'")
+        !result.containsKey('availableBackups')
+        result.success == false
         hubGet.calls.empty
         backupIndex == [app_123: [type: 'app', id: '123']]
 

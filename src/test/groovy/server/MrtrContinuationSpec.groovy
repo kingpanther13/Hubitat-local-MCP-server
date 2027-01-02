@@ -195,7 +195,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         'backup freshness' | true     | false        | null           | true    | null            || 'BACKUP REQUIRED'
     }
 
-    def "hub_create_backup without confirm is refused before a write slot is reserved: #label"() {
+    def "hub_create_backup without confirm, or with options that do not combine, is refused before a write slot is reserved: #label"() {
         given:
         settingsMap.enableWrite = true
         settingsMap.enableMandatoryBPS = false
@@ -211,9 +211,11 @@ class MrtrContinuationSpec extends ToolSpecBase {
         runInMillisCalls.isEmpty()
 
         where:
-        label           | leafArgs                       || expected
-        'a backup'      | [:]                            || 'You must set confirm=true to create a backup'
-        'cloudDownload' | [cloudDownload: [path: 'x']]   || 'cloudDownload writes the backup to File Manager'
+        label           | leafArgs                                               || expected
+        'a backup'      | [:]                                                    || 'You must set confirm=true to create a backup'
+        'cloudDownload' | [cloudDownload: [path: 'x', cloudBackupPassword: 'p']] || 'cloudDownload writes the backup to File Manager'
+        'cloud'         | [cloud: true]                                          || 'cloud=true uploads a new backup'
+        'cloud + full'  | [cloud: true, full: true, confirm: true]               || 'cloud runs on its own'
     }
 
     def "#leaf returns schema without confirmation or a detached worker"() {
@@ -1555,7 +1557,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         'library' | 'in the background'  | ['runMrtrSlice']
     }
 
-    def "a rule restore from #source runs once in a detached worker and replays its terminal result"() {
+    def "a restore of #source runs once in a detached worker and replays its terminal result"() {
         given:
         RUN_IN_MILLIS_OVERRIDE.set(null) // the worker stays queued until the spec runs it
         settingsMap.enableWrite = true
@@ -1564,7 +1566,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         def dispatched = []
         script.metaClass.toolRestoreItemBackup = { Map actual ->
             dispatched << new LinkedHashMap(actual)
-            [success: true, type: 'rm-rule', ruleId: 56, restoredVia: 'nativeImport']
+            [success: true, id: '56']
         }
 
         when: 'the first HTTP leg schedules the restore instead of running it inline'
@@ -1585,13 +1587,16 @@ class MrtrContinuationSpec extends ToolSpecBase {
         then:
         dispatched == [args.args]
         complete.result.resultType == 'complete'
-        mcpDriver.parseInner(complete).ruleId == 56
-        mcpDriver.parseInner(replay).ruleId == 56
+        mcpDriver.parseInner(complete).id == '56'
+        mcpDriver.parseInner(replay).id == '56'
         dispatched.size() == 1
         where:
-        source       | restoreSource
-        'backup key' | [backupKey: 'rm-rule_55_20261007-000000-000']
-        'edited file'| [sourceFile: 'edited-rule.json']
+        source                | restoreSource
+        'a rule backup'       | [backupKey: 'rm-rule_55_20261007-000000-000']
+        'an edited rule file' | [sourceFile: 'edited-rule.json']
+        'a driver backup'     | [backupKey: 'driver_55']
+        'a library backup'    | [backupKey: 'library_55']
+        'a library undo copy' | [backupKey: 'prerestore_library_55']
     }
 
     def "modern hub_restore_backup keeps #label on the synchronous path"() {
@@ -1608,7 +1613,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         when:
         def response = modernCall('hub_manage_backup', args)
 
-        then: 'only a rule snapshot restore runs in the background'
+        then: 'it can recompile this server or reboot the hub'
         response.result.resultType == 'complete'
         dispatched.size() == 1
         runInMillisCalls.isEmpty()
@@ -1616,6 +1621,7 @@ class MrtrContinuationSpec extends ToolSpecBase {
         where:
         label               | restoreArgs
         'an app code restore' | [scope: 'source', backupKey: 'app_228_20261007-000000-000']
+        'an app code undo'    | [backupKey: 'prerestore_app_228']
         'a hub DB restore'    | [scope: 'hub_local', fileName: 'backup.lzf']
     }
 
@@ -3937,7 +3943,10 @@ class MrtrContinuationSpec extends ToolSpecBase {
         script._mrtrBackgroundWrite('hub_set_variable', [name: 'x', value: 1])
         script._mrtrBackgroundWrite('hub_call_device_command', [deviceId: '1', command: 'on'])
         script._mrtrBackgroundWrite('hub_delete_item', [type: 'library', itemId: '1'])
+        script._mrtrBackgroundWrite('hub_create_backup', [cloud: true, confirm: true])
         script._mrtrBackgroundWrite('hub_restore_backup', [backupKey: 'rm-rule_5_x'])
+        script._mrtrBackgroundWrite('hub_restore_backup', [scope: 'source', backupKey: 'library_5'])
+        !script._mrtrBackgroundWrite('hub_restore_backup', [backupKey: 'app_5'])
         !script._mrtrBackgroundWrite('hub_delete_item', [type: 'app', itemId: '1'])
         !script._mrtrBackgroundWrite('hub_restore_backup', [scope: 'hub_local'])
         ['hub_reboot', 'hub_shutdown', 'hub_update_firmware', 'hub_update_package', 'hub_update_app',
@@ -4455,6 +4464,9 @@ class MrtrContinuationSpec extends ToolSpecBase {
             'mrtr-unknown-0000001': [status: 'terminal', leafTool: 'hub_update_app', terminalIsError: true,
                 terminalResult: [success: false, outcomeUnknown: true, appId: '80', error: 'App update failed: Read timed out'],
                 startedAt: t, updatedAt: t + 2L, expiresAt: t + 600000L],
+            'mrtr-unknown-0000002': [status: 'terminal', leafTool: 'hub_create_backup', terminalIsError: true,
+                terminalResult: [success: false, outcome: 'unknown', error: 'The backup was not confirmed in time'],
+                startedAt: t, updatedAt: t + 3L, expiresAt: t + 600000L],
             'mrtr-refused-0000001': [status: 'terminal', leafTool: 'hub_update_app', terminalIsError: true,
                 terminalResult: [success: false, appId: '81', error: 'unable to resolve class Foo'],
                 startedAt: t, updatedAt: t + 1L, expiresAt: t + 600000L]])
@@ -4463,10 +4475,9 @@ class MrtrContinuationSpec extends ToolSpecBase {
         List rows = script._mrtrRecentOperations() as List
 
         then:
-        rows*.status == ['finished_with_error', 'finished_with_error']
-        rows*.success == [false, false]
-        rows[0].outcomeUnknown == true
-        !rows[1].containsKey('outcomeUnknown')
+        rows*.status == ['finished_with_error'] * 3
+        rows*.success == [false] * 3
+        rows*.outcomeUnknown == [true, true, null]
     }
 
     def "recentWrites keeps a short error whole"() {

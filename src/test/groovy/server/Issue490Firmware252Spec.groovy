@@ -20,9 +20,8 @@ import support.ToolSpecBase
 class Issue490Firmware252Spec extends ToolSpecBase {
 
     @Shared private TestLocation sharedLocation = new TestLocation()
-    // asynchttpGet and httpPost are AppExecutor API methods: a script.metaClass override never
-    // intercepts them, so record them through the shared mock seam instead.
-    @Shared List asyncPaths = []
+    // httpPost is an AppExecutor API method: a script.metaClass override never intercepts it, so
+    // record it through the shared mock seam instead.
     @Shared Closure httpPostHook = null
     @Shared Closure exceptionLineHook = null
     @Shared Closure httpGetHook = null
@@ -31,7 +30,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def setupSpec() {
         appExecutor.getLocation() >> sharedLocation
         appExecutor.toDateTime(_ as String) >> { String value -> hubToDateTime(value) }
-        appExecutor.asynchttpGet(*_) >> { args -> asyncPaths << args[1]?.path }
         appExecutor.httpPost(*_) >> { args -> httpPostHook?.call(args[0], args[1]) }
         appExecutor.getExceptionMessageWithLine(_) >> { args -> exceptionLineHook?.call(args[0]) }
         appExecutor.getStackTrace(_) >> { args -> stackTraceHook?.call(args[0]) }
@@ -39,7 +37,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     }
 
     def setup() {
-        asyncPaths.clear()
         httpPostHook = null
         exceptionLineHook = null
         stackTraceHook = null
@@ -1160,9 +1157,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     private void backupStubs() {
         hubGet.register('/hub2/backup/json') { p -> '{"localBackupFrequency":1,"cloudBackupFrequency":0,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"hasFullLocalBackup":true,"fullLocalBackupSupported":false,"fileManagerBackupExcludedCount":0,"lastNetworkBackupMessage":"","zwaveJsEnabled":false}' }
         hubGet.register('/hub2/networkBackup/settings') { p -> '{"enabled":true,"networkPath":"//nas/b","username":"u","password":"secret"}' }
-        hubGet.register('/hub/backup/statusJson') { p -> '{"backupInProgress":false,"cloudBackupInProgress":false,"fullLocalBackupInProgress":false}' }
-        script.metaClass.pauseExecution = { long ms -> null }
-        script.metaClass.getHubSecurityCookie = { -> null }
     }
 
     def "hub_list_backups surfaces the 2.5.2 schedule fields and the network share without its password"() {
@@ -1181,147 +1175,95 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         !r.partial
     }
 
-    def "a hub without full local backups lists network backups as unavailable without asking"() {
-        given:
+    def "a hub without full local backups lists the hub's own reason for the network share"() {
+        given: 'the live answer without the subscription'
         backupStubs()
         hubGet.register('/hub2/localBackups') { p -> '[]' }
-        hubGet.register('/hub2/backup/json') { p -> '{"localBackupFrequency":1,"cloudBackupFrequency":0,"databaseCleanupTimeHour":3,"databaseCleanupJobMinute":0,"hasFullLocalBackup":false}' }
+        hubGet.register('/hub2/networkBackup/settings') { p -> throw new support.HubHttpException(403, 'Forbidden', [success: false, message: 'Full local backup subscription required.']) }
 
         when:
         def r = script.toolListItemBackups([scope: 'hub_local'])
 
         then:
-        r.networkBackup.available == false
-        !hubGet.calls.any { it.path == '/hub2/networkBackup/settings' }
+        r.networkBackup == [error: 'Full local backup subscription required.', note: 'Network-share backups come with the Full Local Backup subscription.']
         !r.partial
     }
 
-    def "an unreadable network-share block does not mark the backup listing partial"() {
+    def "a network-share change the hub refuses to read for writes nothing and gives the hub's reason"() {
+        given:
+        backupStubs()
+        hubGet.register('/hub2/networkBackup/settings') { p -> throw new support.HubHttpException(403, 'Forbidden', [success: false, message: 'Full local backup subscription required.']) }
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> posts << path; [success: true] }
+
+        when:
+        def r = script.toolCreateHubBackup([schedule: [hour: 3], networkBackup: [networkPath: '//n/b'], scheduleOnly: true])
+
+        then:
+        r.success == false
+        r.error == 'Full local backup subscription required.'
+        r.note == 'Nothing was changed. Network-share backups come with the Full Local Backup subscription.'
+        posts.isEmpty()
+    }
+
+    @Unroll
+    def "an unreadable network-share block (#label) does not mark the backup listing partial"() {
         given:
         backupStubs()
         hubGet.register('/hub2/localBackups') { p -> '[]' }
-        hubGet.register('/hub2/networkBackup/settings') { p -> throw new RuntimeException('HTTP 500') }
+        hubGet.register('/hub2/networkBackup/settings') { p -> answer.call() }
 
         when:
         def r = script.toolListItemBackups([scope: 'hub_local'])
 
         then:
-        r.networkBackup.error.contains('network backup settings')
+        r.networkBackup == [error: error]
         !r.partial
         !r.containsKey('hubBackupErrors')
+
+        where:
+        label          | answer                                                                                | error
+        'an HTTP 500'  | { throw new support.HubHttpException(500, 'Server Error', [message: 'share broke']) } | 'The network share settings could not be read: share broke'
+        'an HTML page' | { '<html>login</html>' }                                                              | 'The hub did not return readable network share settings.'
     }
 
-    def "full=true creates a full backup and confirms it by a NEW full entry"() {
+    @Unroll
+    def "a backup the hub refuses on a call that also set the share is #outcome when #label"() {
         given:
         backupStubs()
-        int reads = 0
-        hubGet.register('/hub2/localBackups') { p ->
-            reads++
-            reads == 1 ? '[{"name":"full_old.tar.gz","fullBackup":true,"createTimeOrig":"2026-10-01T07:00:00+0000"}]' :
-                         '[{"name":"full_new.tar.gz","fullBackup":true,"createTimeOrig":"2026-10-08T07:00:00+0000"}]'
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            path == '/hub2/createLocalBackup' ? [success: false, message: 'Backup or restore is already in progress. Please wait and try again.'] : [success: true]
         }
 
         when:
-        def r = script.toolCreateHubBackup([full: true, confirm: true])
+        def r = script.toolCreateHubBackup([full: true, confirm: true] + settings)
 
         then:
-        r.success == true
-        r.full == true
-        r.confirmed == true
-        stateMap.lastBackupTimestamp != null
-        asyncPaths == ['/hub2/createFullLocalBackup']
+        r.success == false
+        r.error.startsWith('Backup or restore is already in progress')
+        r.networkBackup.networkPath == share
+        script._writeOutcome(r).outcome == outcome
+
+        where:
+        label                          | settings                                | share     | outcome
+        'the share settings were saved' | [networkBackup: [networkPath: '//n/b']] | '//n/b'   | 'partial'
+        'the share was only tested'    | [testNetworkBackup: true]               | '//nas/b' | 'failed'
     }
 
     def "mock=true with full=true stamps the gate without a real backup"() {
         given:
         backupStubs()
         settingsMap.enableDeveloperMode = true
+        def posts = []
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> posts << path; [success: true] }
 
         when:
         def r = script.toolCreateHubBackup([full: true, mock: true, confirm: true])
 
         then:
         r.success == true
-        asyncPaths.isEmpty()
-        stateMap.lastBackupTimestamp != null
-    }
-
-    def "an unconfirmed full backup does not stamp the destructive-op gate"() {
-        given:
-        backupStubs()
-        hubGet.register('/hub2/localBackups') { p -> '[{"name":"full_old.tar.gz","fullBackup":true,"createTimeOrig":"2026-10-01T07:00:00+0000"}]' }
-
-        when:
-        def r = script.toolCreateHubBackup([full: true, confirm: true])
-
-        then:
-        r.success == false
-        r.confirmed == false
-        stateMap.lastBackupTimestamp == null
-    }
-
-    def "full=true on a hub without full backups is refused before the schedule is written"() {
-        given:
-        backupStubs()
-        hubGet.register('/hub2/backup/json') { p -> '{"hasFullLocalBackup":false}' }
-        def posts = []
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> posts << path; [success: true] }
-
-        when:
-        def r = script.toolCreateHubBackup([full: true, confirm: true, schedule: [hour: 3]])
-
-        then:
-        r.success == false
-        r.scheduleUpdated == false
         posts.isEmpty()
-        asyncPaths.isEmpty()
-    }
-
-    def "full=true on firmware before 2.5.2 is refused up front"() {
-        given:
-        backupStubs()
-        sharedLocation.hub = hubOnFirmware('2.5.1.181')
-
-        when:
-        def r = script.toolCreateHubBackup([full: true, confirm: true])
-
-        then:
-        r.success == false
-        r.error.contains('2.5.2')
-        asyncPaths.isEmpty()
-    }
-
-    def "full=true is refused when the hub does not offer full local backups"() {
-        given:
-        backupStubs()
-        hubGet.register('/hub2/backup/json') { p -> '{"hasFullLocalBackup":false}' }
-
-        when:
-        def r = script.toolCreateHubBackup([full: true, confirm: true])
-
-        then:
-        r.success == false
-        r.error.contains('hasFullLocalBackup')
-        !hubGet.calls.any { it.path == '/hub2/localBackups' }
-    }
-
-    def "a database backup is not confirmed by a full backup that lands meanwhile"() {
-        given:
-        backupStubs()
-        hubGet.register('/hub/backup/statusJson') { p -> '{"backupInProgress":true,"cloudBackupInProgress":false}' }
-        int reads = 0
-        hubGet.register('/hub2/localBackups') { p ->
-            reads++
-            reads == 1 ? '[{"name":"db.lzf","fullBackup":false,"createTimeOrig":"2026-10-01T07:00:00+0000"}]' :
-                         '[{"name":"db.lzf","fullBackup":false,"createTimeOrig":"2026-10-01T07:00:00+0000"},{"name":"full.tar.gz","fullBackup":true,"createTimeOrig":"2099-01-01T00:00:00+0000"}]'
-        }
-
-        when:
-        def r = script.toolCreateHubBackup([confirm: true])
-
-        then:
-        r.success == false
-        r.confirmed == false
+        stateMap.lastBackupTimestamp != null
     }
 
     def "networkBackup read-merges and keeps the saved password; testNetworkBackup tests the share"() {
@@ -1364,7 +1306,9 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def "a failed network-share step says what was saved: #label"() {
         given:
         backupStubs()
+        def posts = []
         script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            posts << path
             path.endsWith('updateBackupSchedule') ? [success: true] :
                 path.endsWith('/settings') ? [success: saveOk, message: 'denied'] : [success: false, message: 'share unreachable']
         }
@@ -1375,14 +1319,96 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.note.startsWith(saved)
+        script._writeOutcome(r).outcome == (saved.startsWith('Saved: ') ? 'partial' : 'failed')
         (r.backupCreated == false) == noBackup
-        asyncPaths.isEmpty()
+        !posts.contains('/hub2/createLocalBackup')
 
         where:
         label                                 | args                                                                                      | saveOk | saved                                                         | noBackup
         'schedule saved, share refused'       | [schedule: [hour: 3], networkBackup: [networkPath: '//n/b'], scheduleOnly: true]          | false  | 'Saved: the backup schedule.'                                 | false
         'settings saved, test failed'         | [networkBackup: [networkPath: '//n/b'], testNetworkBackup: true, scheduleOnly: true]      | true   | 'Saved: the network share settings.'                          | false
         'backup asked for, test failed'       | [testNetworkBackup: true, confirm: true]                                                  | true   | 'Nothing was saved. No backup was created.'                   | true
+    }
+
+    @Unroll
+    def "a network-share save answered with #label has outcome #outcome"() {
+        given:
+        backupStubs()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            path.endsWith('updateBackupSchedule') ? [success: true] : reply.call()
+        }
+
+        when:
+        def r = script.toolCreateHubBackup([schedule: [hour: 3], networkBackup: [networkPath: '//n/b'], confirm: true])
+
+        then:
+        r.success == false
+        r.outcome == outcome
+        script._writeOutcome(r).outcome == (outcome ?: 'partial')
+        r.note.startsWith('Saved: the backup schedule. No backup was created.')
+        r.note.contains('share settings may have been saved') == (outcome == 'unknown')
+        !r.toString().contains('secret')
+
+        where:
+        label              | reply                                                   | outcome
+        'no answer'        | { throw new SocketTimeoutException('Read timed out') }  | 'unknown'
+        'an HTTP 500'      | { throw new FakeHttpException(500) }                    | 'unknown'
+        'an HTML page'     | { [_unparseable: true] }                                | 'unknown'
+        'an empty body'    | { null }                                                | 'unknown'
+        'an HTTP 403'      | { throw new FakeHttpException(403) }                    | null
+        'a hub refusal'    | { [success: false, message: 'denied'] }                 | null
+    }
+
+    @Unroll
+    def "a network-share test that gets no answer never puts the settings in doubt: #label"() {
+        given:
+        backupStubs()
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null ->
+            if (path.endsWith('/test')) throw new SocketTimeoutException('Read timed out')
+            [success: true]
+        }
+
+        when:
+        def r = script.toolCreateHubBackup(args + [testNetworkBackup: true, scheduleOnly: true])
+
+        then:
+        r.success == false
+        !r.containsKey('outcome')
+        r.settingsSaved == saved
+        r.note.startsWith(note)
+
+        where:
+        label                      | args                                     | saved | note
+        'saved, then the test'     | [networkBackup: [networkPath: '//n/b']]  | true  | 'Saved: the network share settings.'
+        'the test alone'           | [:]                                      | false | 'Nothing was saved.'
+    }
+
+    def "a database backup on the same call still reports the share settings and test"() {
+        given:
+        backupStubs()
+        settingsMap.enableDeveloperMode = true
+        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [success: true, message: 'Connection successful'] }
+
+        when:
+        def r = script.toolCreateHubBackup([testNetworkBackup: true, mock: true, confirm: true])
+
+        then:
+        r.success == true
+        r.networkBackup.test == [success: true, message: 'Connection successful']
+        !r.networkBackup.containsKey('password')
+    }
+
+    def "a networkBackup text field of another type is refused before any hub call"() {
+        given:
+        backupStubs()
+
+        when:
+        script.toolCreateHubBackup([networkBackup: [networkPath: [a: 1], password: 5], scheduleOnly: true])
+
+        then:
+        def ex = thrown(IllegalArgumentException)
+        ex.message == 'networkBackup networkPath, password must be a string.'
+        hubGet.calls.isEmpty()
     }
 
     def "an unknown networkBackup field is refused before anything is written"() {
@@ -1397,7 +1423,8 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         ex.message.contains('Unknown networkBackup field')
     }
 
-    def "cloudDownload copies a cloud backup into File Manager without creating a backup"() {
+    @Unroll
+    def "cloudDownload copies a cloud backup with #label into File Manager without creating a backup"() {
         given:
         backupStubs()
         hubGet.register('/hub2/cloudBackups') { p -> '{"backups":[{"path":"cloud/abc.lzf","fileSize":"7 MB"}]}' }
@@ -1406,13 +1433,18 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         script.metaClass.uploadHubFile = { String name, byte[] bytes -> seen.name = name }
 
         when:
-        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc.lzf', cloudBackupPassword: 'pw'], confirm: true])
+        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc.lzf'] + password, confirm: true])
 
         then:
         r.success == true
-        seen.req == [m: 'POST', path: '/hub2/downloadCloudDatabaseBackup', form: [fileName: 'cloud/abc.lzf', password: 'pw']]
+        seen.req == [m: 'POST', path: '/hub2/downloadCloudDatabaseBackup', form: [fileName: 'cloud/abc.lzf', password: sent]]
         seen.name ==~ /cloud-backup-database-\d{8}-\d{6}\.lzf/
-        !hubGet.calls.any { it.path == '/hub2/localBackups' }
+        hubGet.calls*.path == ['/hub2/cloudBackups']
+
+        where:
+        label         | password                     || sent
+        'a password'  | [cloudBackupPassword: 'pw']  || 'pw'
+        'no password' | [:]                          || ''
     }
 
     def "cloudDownload refuses to save a reply that is not a backup"() {
@@ -1428,6 +1460,23 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         then:
         r.success == false
         r.error.contains('Invalid password')
+        saved.isEmpty()
+    }
+
+    def "cloudDownload saves nothing when the hub declares the archive over the limit"() {
+        given: 'a listed size inside the limit, so only the download itself shows the real size'
+        hubGet.register('/hub2/cloudBackups') { p -> '{"backups":[{"path":"cloud/abc","fileSize":"7 MB"}]}' }
+        def saved = []
+        httpPostHook = { Map params, Closure c -> c([status: 200, data: [1, 2] as byte[], headers: ['Content-Length': '20971520']]) }
+        script.metaClass.uploadHubFile = { String name, byte[] bytes -> saved << name }
+
+        when:
+        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc', cloudBackupPassword: 'pw'], confirm: true])
+
+        then:
+        r.success == false
+        r.error == "That cloud backup's database part was not copied: it is 20 MB, over the 16 MB in-app limit."
+        r.note.contains('Nothing was saved')
         saved.isEmpty()
     }
 
@@ -1489,14 +1538,40 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     }
 
     @Unroll
+    def "a 24 MB cloud backup's database part is judged by the local database backups (#label)"() {
+        given: 'a cloud backup that is mostly File Manager files, as on a C-7 whose database part was 1.8 MB'
+        backupStubs()
+        hubGet.register('/hub2/cloudBackups') { p -> """{"backups":[{"path":"cloud/abc","fileSize":"24 MB","thisHub":${hubId == 'hub-1'}}]}""".toString() }
+        hubGet.register('/hub2/localBackups') { p -> local }
+        script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map form = null, int t = 300 -> [status: 200, bytes: '-- H2 0.5/B -- \nDATA'.getBytes('UTF-8')] }
+        script.metaClass.uploadHubFile = { String name, byte[] bytes -> null }
+
+        when:
+        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc'], confirm: true])
+
+        then:
+        r.success == saved
+        saved || r.error.contains("database part is estimated at about ${limit}")
+
+        where:
+        label                     | hubId   | local                                                                                             || saved | limit
+        'small'                   | 'hub-1' | '[{"name":"a.lzf","fileSize":"2 MB"},{"name":"b.tar.gz","fullBackup":true,"fileSize":"24 MB"}]'   || true  | null
+        "another hub's backup"    | 'hub-2' | '[{"name":"a.lzf","fileSize":"2 MB"}]'                                                             || false | '24 MB'
+        'the largest is too big'  | 'hub-1' | '[{"name":"a.lzf","fileSize":"2 MB"},{"name":"b.lzf","fileSize":"20 MB"}]'                        || false | '20 MB'
+        'none listed'             | 'hub-1' | '[]'                                                                                              || false | '24 MB'
+        'the list is unreadable'  | 'hub-1' | '<html>login</html>'                                                                              || false | '24 MB'
+    }
+
+    @Unroll
     def "cloudDownload is refused before downloading when the cloud list gives #label"() {
         given:
         hubGet.register('/hub2/cloudBackups') { p -> listBody }
+        hubGet.register('/hub2/localBackups') { p -> '[{"name":"a.lzf","fileSize":"2 MB"}]' }
         def downloads = []
         script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map form = null, int t = 300 -> downloads << path; [status: 200, bytes: ([0x1f, 0x8b, 8, 0] as byte[])] }
 
         when:
-        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc', cloudBackupPassword: 'pw', part: 'files'], confirm: true])
+        def r = script.toolCreateHubBackup([cloudDownload: [path: 'cloud/abc', cloudBackupPassword: 'pw', part: part], confirm: true])
 
         then:
         r.success == false
@@ -1504,9 +1579,11 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         downloads.isEmpty()
 
         where:
-        label            | listBody                                                 | expected
-        'a large backup' | '{"backups":[{"path":"cloud/abc","fileSize":"40 MB"}]}'  | '16 MB'
-        'no size'        | '{"backups":[{"path":"cloud/abc"}]}'                     | 'no size'
+        label                                | part       | listBody                                                                  | expected
+        'a large backup, for the files part' | 'files'    | '{"backups":[{"path":"cloud/abc","fileSize":"40 MB","thisHub":true}]}'  | '16 MB'
+        'no size, for the files part'        | 'files'    | '{"backups":[{"path":"cloud/abc","thisHub":true}]}'                     | 'no size'
+        'its own reason for no list'         | 'files'    | '{"message":"Cloud is unreachable."}'                                     | "could not be read (Cloud is unreachable.), so the size of 'cloud/abc' is unknown and it was not downloaded."
+        'no size, for the database part'     | 'database' | '{"backups":[{"path":"cloud/abc","thisHub":true}]}'                     | 'no size'
     }
 
     def "cloudDownload refuses to combine with other backup settings"() {
@@ -1522,17 +1599,25 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         given:
         enableWrite()
         def up = [:]
+        def held = [hasZigbee: false, hasFiles: true, zWaveDetails: [hasZWave: true, zWaveBackupFormat: 'zwave-js-v1', sameHub: true, activeZWaveFormat: 'zwave-js-v1']]
         script.metaClass._fetchBytesFromUrl = { String url, long cap -> ([0x1f, 0x8b, 8, 0] as byte[]) }
-        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> up.path = path; up.fileName = fileName; [success: true] }
-        hubGet.register('/hub2/restoreFullLocalBackup') { p -> '{"success":true}' }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> up.path = path; up.fileName = fileName; [success: true, backup: held] }
+        def sent = null
+        hubGet.register('/hub2/restoreFullLocalBackup') { p -> sent = p; '{"success":true}' }
 
         when:
-        def r = script.toolRestoreItemBackup([scope: 'hub_uploaded', backupUrl: 'https://host/x/full_backup.tar.gz?dl=1', confirm: true])
+        def r = script.toolRestoreItemBackup([scope: 'hub_uploaded', backupUrl: 'https://host/x/full_backup.tar.gz?dl=1', confirm: true,
+                                              fullRestore: [restoreZwave: true, restoreFiles: true]])
 
         then:
         r.success == true
         r.type == 'hub-full'
         up == [path: '/hub2/uploadFullLocalBackup', fileName: 'full_backup.tar.gz']
+        r.hubAnswer == [success: true]
+        r.backup == held
+
+        and: 'no fileName, which would restore a backup saved on the hub instead'
+        sent.findAll { it.key != 't' } == [suppressZWaveFirmwareMismatchHubNewer: false, restoreZb: false, restoreZw: true, restoreFiles: true, deleteExistingFiles: false]
         !hubGet.calls.any { it.path == '/hub2/restoreUploadedBackup' }
     }
 
@@ -1553,25 +1638,9 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
         where:
         label              | args
-        'cloud scope'      | [scope: 'hub_cloud', path: 'c/1', cloudBackupPassword: 'pw', fullRestore: [restoreZwave: true]]
+        'an unknown field' | [scope: 'hub_cloud', path: 'c/1', fullRestore: [restoreRadios: true]]
         'database URL'     | [scope: 'hub_uploaded', backupUrl: 'https://h/x/db.lzf', fullRestore: [:]]
         'not a boolean'    | [scope: 'hub_uploaded', backupUrl: 'https://h/x/full.tar.gz', fullRestore: [restoreZwave: 'true']]
-    }
-
-    def "a full local backup over the in-app limit is refused before it is downloaded"() {
-        given:
-        enableWrite()
-        hubGet.register('/hub2/localBackups') { p -> '[{"name":"full_big.tar.gz","fullBackup":true,"fileSize":"40 MB"}]' }
-        def downloads = []
-        script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map f = null, int t = 300 -> downloads << path; [status: 200, bytes: ([0x1f, 0x8b, 8, 0] as byte[])] }
-
-        when:
-        def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'full_big.tar.gz', confirm: true])
-
-        then:
-        r.success == false
-        r.error.contains('16 MB')
-        downloads.isEmpty()
     }
 
     def "a full restore request the hub never answers is an unknown outcome, not a failure"() {
@@ -2364,20 +2433,58 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         !hubGet.calls.any { it.path == '/hub2/restoreUploadedBackup' }
     }
 
-    def "a restore the hub answers with an HTTP error is a definite refusal"() {
+    @Unroll
+    def "a whole-hub restore of #route answered with #label has outcome #outcome"() {
         given:
         enableWrite()
         hubGet.register('/hub2/localBackups') { p -> '[{"name":"db.lzf","fullBackup":false}]' }
-        hubGet.register('/hub2/restoreLocalBackup') { p -> throw new FakeHttpException(500) }
+        script.metaClass._fetchBytesFromUrl = { String u, long cap -> route == 'a full backup URL' ? ([0x1f, 0x8b, 8, 0] as byte[]) : '-- H2 0.5/B -- \nDATA'.getBytes('UTF-8') }
+        def uploads = []
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> uploads << path; [success: true] }
+        String restorePath = [
+            'a local database backup': '/hub2/restoreLocalBackup', 'a database backup URL': '/hub2/restoreUploadedBackup', 'a full backup URL': '/hub2/restoreFullLocalBackup',
+            'a cloud backup': '/hub2/restoreCloudBackup', 'a full local backup': '/hub2/restoreFullLocalBackup'
+        ][route]
+        hubGet.register(restorePath) { p -> reply.call() }
+        hubGet.register('/hub2/inspectSavedFullLocalBackup') { p -> '{"success":true,"message":null,"backup":{"type":"fullLocal"}}' }
+        script.metaClass.hubInternalPostInSession = { String path, Map q, String session = null, int t = 30 ->
+            [status: 200, data: '{"success":true,"message":null,"restoreToken":"tok","passwordProtected":false}', setCookie: 'HUBSESSION=s1']
+        }
+        script.metaClass.hubInternalGetInSession = { String path, Map q, String session, int t = 30 -> hubGet.call(path, q) }
 
         when:
-        def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'db.lzf', confirm: true])
+        def r = script.toolRestoreItemBackup(route == 'a full local backup' ? [scope: 'hub_local', fileName: 'full.tar.gz', confirm: true] :
+                route == 'a local database backup' ? [scope: 'hub_local', fileName: 'db.lzf', confirm: true] :
+                route == 'a cloud backup' ? [scope: 'hub_cloud', path: 'cloud/abc', confirm: true] :
+                [scope: 'hub_uploaded', backupUrl: route == 'a full backup URL' ? 'https://h/x/full.tar.gz' : 'https://h/x/b.lzf', confirm: true])
 
         then:
+        hubGet.calls.count { it.path == restorePath } == 1
+        uploads.size() == (route.endsWith('URL') ? 1 : 0)
         r.success == false
-        r.outcome == null
-        r.error.contains('refused')
-        r.note.contains('Nothing was restored')
+        r.outcome == outcome
+        r.error.contains(error)
+        !r.note.contains('Nothing was restored')
+        r.note.contains(outcome ? 'Do not resend' : 'check the hub before retrying')
+
+        where:
+        route                     | label          | reply                                     | outcome   | error
+        'a local database backup' | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a local database backup' | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'a local database backup' | 'no body'      | { '' }                                    | 'unknown' | 'not readable'
+        'a local database backup' | 'an HTML page' | { '<html>login</html>' }                  | 'unknown' | 'not readable'
+        'a full local backup'     | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a full local backup'     | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'a cloud backup'          | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a cloud backup'          | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'a database backup URL'   | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a database backup URL'   | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'a database backup URL'   | 'no body'      | { '' }                                    | 'unknown' | 'not readable'
+        'a database backup URL'   | 'an HTML page' | { '<html>login</html>' }                  | 'unknown' | 'not readable'
+        'a full backup URL'       | 'an HTTP 403'  | { throw new FakeHttpException(403) }      | null      | 'refused'
+        'a full backup URL'       | 'an HTTP 500'  | { throw new FakeHttpException(500) }      | 'unknown' | 'not confirmed'
+        'a full backup URL'       | 'no body'      | { '' }                                    | 'unknown' | 'not readable'
+        'a full backup URL'       | 'an HTML page' | { '<html>login</html>' }                  | 'unknown' | 'not readable'
     }
 
     @Unroll
@@ -2416,22 +2523,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.success == false
         r.error.contains('8 MB')
         ups.isEmpty()
-    }
-
-    def "a full local backup with no listed size is not downloaded"() {
-        given:
-        enableWrite()
-        hubGet.register('/hub2/localBackups') { p -> '[{"name":"full_x.tar.gz","fullBackup":true}]' }
-        def downloads = []
-        script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map f = null, int t = 300 -> downloads << path; [status: 200, bytes: ([0x1f, 0x8b, 8, 0] as byte[])] }
-
-        when:
-        def r = script.toolRestoreItemBackup([scope: 'hub_local', fileName: 'full_x.tar.gz', confirm: true])
-
-        then:
-        r.success == false
-        r.error.contains('no size')
-        downloads.isEmpty()
     }
 
     @Unroll
@@ -2523,6 +2614,31 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         'HTML text'   | '<html>Sign in</html>'                | false
         'empty bytes' | new byte[0]                           | false
     }
+
+    @Unroll
+    def "hubInternalBytes does not read an archive the hub declares over 16 MB: #declared"() {
+        given:
+        def read = false
+        def body = [getBytes: { -> read = true; [1, 2] as byte[] }] as BodyStub
+        httpGetHook = { Map params, Closure c -> c([status: 200, data: body, headers: ['Content-Length': declared]]) }
+
+        when:
+        def got = script.hubInternalBytes('GET', '/x')
+
+        then:
+        read == !oversize
+        (got.oversize == true) == oversize
+        (got.bytes == null) == oversize
+        (got.error?.contains('over the 16 MB in-app limit') == true) == oversize
+
+        where:
+        declared   | oversize
+        '16777217' | true
+        '16777216' | false
+        null       | false
+    }
+
+    static interface BodyStub { byte[] getBytes() }
 
     def "hubInternalBytes turns an HTTP error into its status and the hub's message"() {
         given:

@@ -1613,14 +1613,28 @@ class ToolRmNativeCrudSpec extends ToolSpecBase {
         script.metaClass.uploadHubFile = { String fn, byte[] b -> }
 
         when:
-        def result = null
-        def refusal = null
-        try { result = script.toolRestoreItemBackup([backupKey: "rm-rule_364_w", confirm: true]) }
-        catch (IllegalArgumentException e) { refusal = e }
+        def result = script.toolRestoreItemBackup([backupKey: "rm-rule_364_w", confirm: true])
 
         then: "refused naming the disabled app, and nothing was posted"
-        ((refusal?.message ?: result?.error ?: "") as String).toUpperCase().contains("DISABLED")
+        result.success == false
+        result.error.toUpperCase().contains("DISABLED")
+        result.note.contains('hub_get_rule')
         posted.isEmpty()
+    }
+
+    def "a rule restore whose backup file is gone says where to look for another"() {
+        given:
+        enableWrite()
+        backupIndex = ['rm-rule_364_w': [type: 'rm-rule', id: 364, ruleId: 364, fileName: 'mcp-rm-backup-364-w.json', timestamp: 1000, sourceLength: 9]]
+        script.metaClass.downloadHubFile = { String fn -> null }
+
+        when:
+        def result = script.toolRestoreItemBackup([backupKey: 'rm-rule_364_w', confirm: true])
+
+        then:
+        result.success == false
+        result.note.startsWith('Nothing was restored.')
+        result.note.contains('hub_list_backups') && result.note.contains('hub_list_files')
     }
 
     @spock.lang.Unroll

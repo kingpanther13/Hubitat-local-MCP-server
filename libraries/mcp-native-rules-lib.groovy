@@ -1638,8 +1638,7 @@ private Map _rmWriteSubPageField(Integer appId, String page, String parentPage, 
     // settingsLanded stays false -- no over-promotion risk.
     //
     // Same normalization strategy as valueLanded: List values are sorted and
-    // comma-joined; scalar strings are compared directly. Mirrors the identical
-    // fix applied to _rmWriteSettingOnPage for the same field class.
+    // comma-joined; scalar strings are compared directly.
     def settingsValue = afterCfg?.settings?."${key}"
     def settingsValueNorm
     if (settingsValue instanceof List) {
