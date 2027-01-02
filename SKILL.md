@@ -586,7 +586,6 @@ These are undocumented endpoints on the Hubitat hub at `http://127.0.0.1:8080`:
 | `/driver/ajax/code` with query `id=<id>` | Driver source code (JSON: id, version, source, status; an unknown id answers HTTP 500) |
 | `/hub2/userLibraries` | Installed user libraries (JSON array: id, version, name, namespace, author, description, usedByAppTypes, usedByDeviceTypes, lastModified; `source` is always null) |
 | `/library/list/single/data/<id>` | Single library with full source (JSON array of one: id, version, name, namespace, source, lastModified, usedByDeviceTypes, etc.) |
-| `POST /hub2/createLocalBackup?full=<bool>` | Creates a local backup (database, or full with the subscription) and answers `{success, message}` once it is written |
 | `/hub/fileManager/json` | Lists File Manager files (JSON object: `files` array of name, type, size, date, backupIncluded; `freeSpace`; `backupSelection.excludedFiles`). Accepts `?folder=<path>` |
 | `/hub2/roomsList` | List of rooms as JSON (alternative to `getRooms()` SDK method) |
 | `/logs/past/json` | Hub log buffer as JSON array of tab-delimited strings (chronological order, oldest first — reverse client-side for newest-first). Accepts optional `?type=dev&id=<deviceId>` or `?type=app&id=<appId>` to scope server-side to a single source. |
@@ -603,6 +602,7 @@ These are undocumented endpoints on the Hubitat hub at `http://127.0.0.1:8080`:
 **Write endpoints (POST):**
 | Path | Body | Purpose |
 |------|------|---------|
+| `/hub2/createLocalBackup?full=<bool>` | none | Creates a local backup (database, or full with the subscription). Answers `{success: true}` once it is written; a refusal answers `success: false` with the reason in `message` at once, and nothing is written |
 | `/hub/reboot` | POST JSON `{rebuildDatabase, purgeLogs}` (both optional booleans, the Reboot dialog's advanced options) | Reboot hub |
 | `/hub/shutdown` | none | Shutdown hub |
 | `/hub/zwaveRepair` | none | Start Z-Wave network repair |

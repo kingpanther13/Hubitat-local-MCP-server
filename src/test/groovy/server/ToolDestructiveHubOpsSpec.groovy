@@ -248,6 +248,36 @@ class ToolDestructiveHubOpsSpec extends ToolSpecBase {
         'an empty list' | '[]'                                                                                                                        || false | false
     }
 
+    @spock.lang.Unroll
+    def "a listed backup the hub is still writing does not open the gate (#label)"() {
+        given: 'hub_create_backup stopped waiting, so nothing is stamped and the unfinished file is listed'
+        settingsMap.enableWrite = true
+        def entries = [[name: 'new.lzf', createTimeOrig: '2009-02-13T23:00:00+0000']] + (older ? [[name: 'older.lzf', createTimeOrig: older]] : [])
+        hubGet.register('/hub2/localBackups') { params -> groovy.json.JsonOutput.toJson(entries) }
+        hubGet.register('/hub/backup/statusJson') { params -> status instanceof Map ? groovy.json.JsonOutput.toJson(status) : { throw new SocketTimeoutException('Read timed out') }() }
+        def reboots = stubReboots()
+
+        when:
+        def response = mcpDriver.callTool('hub_reboot', [confirm: true])
+
+        then:
+        reboots.size() == (stamp ? 1 : 0)
+        stateMap.lastBackupTimestamp == stamp
+        (response.result.isError == true) == !stamp
+        stamp || response.result.content[0].text.contains('the hub is still writing its newest backup')
+        hubGet.calls*.path.findAll { it in ['/hub2/localBackups', '/hub/backup/statusJson'] } == ['/hub2/localBackups', '/hub/backup/statusJson']
+
+        where:
+        label                                 | status                                                    | older                      || stamp
+        'a database backup'                   | [backupInProgress: true]                                  | null                       || null
+        'a full backup'                       | [backupInProgress: false, fullLocalBackupInProgress: true] | null                      || null
+        'the older one is stale'              | [backupInProgress: true]                                  | '2009-02-10T00:00:00+0000' || null
+        'an older finished one still counts'  | [backupInProgress: true]                                  | '2009-02-13T20:00:00+0000' || 1234555200000L
+        'only a cloud backup is running'      | [backupInProgress: false, cloudBackupInProgress: true]    | null                       || 1234566000000L
+        'nothing is running'                  | [backupInProgress: false]                                 | '2009-02-13T20:00:00+0000' || 1234566000000L
+        'the status cannot be read'           | 'timeout'                                                 | null                       || 1234566000000L
+    }
+
     def "a malformed backup list leaves the gate closed"() {
         given:
         settingsMap.enableWrite = true
