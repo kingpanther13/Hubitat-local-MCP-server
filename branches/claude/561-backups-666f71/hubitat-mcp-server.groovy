@@ -3670,14 +3670,20 @@ private Map _restoreRuleSnapshotFile(Map args) {
         if (unavailable == null) throw e
         return unavailable + [sourceFile: fileName]
     }
+    if (indexed) {
+        return [success: false, partial: false, type: 'rm-rule', sourceFile: fileName, error: "sourceFile must be a separate unindexed copy; use backupKey '${indexed.key}' for this saved backup".toString(),
+                note: "Nothing was changed."]
+    }
+    boolean started = false
     try {
-        if (indexed) throw new IllegalArgumentException("sourceFile must be a separate unindexed copy; use backupKey '${indexed.key}' for this saved backup".toString())
         Map snapshot = _rmReadBackupSnapshot([fileName: fileName])
         if (snapshot.captureFormat != 'native-rule-edit-v1') throw new IllegalArgumentException('sourceFile requires a complete native-rule-edit-v1 rule snapshot')
+        started = true
         return _rmRestoreNativeEdit(snapshot, null) + [sourceFile: fileName]
     } catch (Exception failure) {
         return [success: false, partial: false, type: 'rm-rule', sourceFile: fileName, error: failure.message?.toString(),
-                note: "If the file is missing, find it with hub_list_files, or use a backupKey from hub_list_backups. Otherwise check the rule with hub_get_rule before retrying: a failed restore can have changed it."]
+                note: started ? "Check the rule with hub_get_rule before retrying: a failed restore can have changed it." :
+                                "Nothing was changed. Find the file with hub_list_files, or use a backupKey from hub_list_backups."]
     }
 }
 void _validateCreateBackupArgs(args) {
@@ -3781,22 +3787,29 @@ def toolCreateHubBackup(args) {
         }
         boolean full = args.full == true
         def out = (full ? [full: true] : [:]) + settingsDone
-        def refused = out + (settingsSaved ? [partial: true] : [:]) + [success: false,
-            note: "Nothing was backed up and there is no new recovery point. Retry when the hub is free${full ? ', or without full for a database backup' : ''}.".toString()]
+        def refused = { String error ->
+            def status = null
+            try { status = _parseJsonOrNull(hubInternalGet("/hub/backup/statusJson", null, 10)) }
+            catch (Exception e) { mcpLog("warn", "hub-admin", "backup status unreadable (${_hubErrorMessage(e)})") }
+            boolean busy = status instanceof Map && status.any { k, v -> k.toString().endsWith("InProgress") && v == true }
+            return out + (settingsSaved ? [partial: true] : [:]) + _fullBackupAlert(full && !busy) + [success: false, error: error,
+                note: ("Nothing was backed up and there is no new recovery point." + (busy ? " Retry when the hub is free." : "") +
+                       (full ? " Without full, a database backup is made." : "")).toString()]
+        }
         def r
         try {
             r = hubInternalPostJson("/hub2/createLocalBackup", null, mrtrWorkerSliceStartedAt != null ? 150 : 57, false, [full: full])
             if (!(r instanceof Map) || r._unparseable) throw new IllegalStateException("the hub's answer was not readable")
         } catch (Exception e) {
             mcpLogError("hub-admin", "hub backup request failed", e)
-            if (_hubRefused(e)) return refused + [error: "The hub refused the backup: ${_hubErrorMessage(e)}".toString()]
-            return out + [success: false, outcome: "unknown", error: "The hub did not confirm the backup: ${_hubErrorMessage(e)}".toString(),
-                    note: "The hub finishes a backup it started, so check hub_list_backups(scope='hub_local') for a new entry before retrying. Destructive tools accept a finished backup from that list."]
+            if (_hubRefused(e)) return refused("The hub refused the backup: ${_hubErrorMessage(e)}".toString())
+            return out + _fullBackupAlert(full && _httpStatusOf(e) != null) + [success: false, outcome: "unknown", error: "The hub did not confirm the backup: ${_hubErrorMessage(e)}".toString(),
+                    note: "The hub finishes a backup it started, so check hub_list_backups(scope='hub_local') for a new entry before retrying. An entry can be listed while the hub is still writing it: use it only once its size stops changing."]
         }
         if (r.success != true) {
             String error = (r.message ?: "The hub did not report success.").toString()
             mcpLog("error", "hub-admin", "hub backup refused: ${error}")
-            return refused + [error: error]
+            return refused(error)
         }
         def backupTime = now()
         state.lastBackupTimestamp = backupTime
@@ -3811,14 +3824,23 @@ def toolCreateHubBackup(args) {
         ]
     }.call(null)
 }
+private Map _fullBackupAlert(boolean full) {
+    def text = full ? _hubAlertsJson()?.alertItems?.find { it instanceof Map && it.key == "FULL_LOCAL_BACKUP_FAILED" }?.message : null
+    return text ? [hubAlert: stripAppConfigHtml(text)] : [:]
+}
 private Map _createCloudBackup() {
     return { wrapped ->
-        def info = null
-        try { info = _parseJsonOrNull(hubInternalGet("/hub2/backup/json")) }
-        catch (Exception e) { mcpLog("warn", "hub-admin", "cloud backup pre-check: /hub2/backup/json unreadable (${_hubErrorMessage(e)}); requesting the backup anyway") }
-        if (info instanceof Map && info.hasCloudBackupEntitlements == false) {
-            return [success: false, cloud: true, error: "This hub has no cloud backup subscription (hasCloudBackupEntitlements is false).",
-                    note: "Nothing was sent. hub_create_backup without cloud makes a local database backup."]
+        def failed = { Map why ->
+            def info = null
+            try { info = _parseJsonOrNull(hubInternalGet("/hub2/backup/json")) }
+            catch (Exception e) { mcpLog("warn", "hub-admin", "/hub2/backup/json unreadable after a failed cloud backup (${_hubErrorMessage(e)})") }
+            def out = [success: false, cloud: true] + why
+            if (info instanceof Map && info.lastCloudBackupMessage) out.lastCloudBackupMessage = info.lastCloudBackupMessage
+            if (info instanceof Map && info.hasCloudBackupEntitlements == false) {
+                out.hasCloudBackupEntitlements = false
+                out.note = "This hub has no cloud backup subscription. hub_create_backup without cloud makes a local database backup."
+            }
+            return out
         }
         def r
         try {
@@ -3827,7 +3849,7 @@ private Map _createCloudBackup() {
             mcpLogError("hub-admin", "cloud backup request failed", e)
             Integer status = _httpStatusOf(e)
             if (status != null && status < 500) {
-                return [success: false, cloud: true, error: "The hub refused the cloud backup: ${_hubErrorMessage(e)}", note: "Nothing was backed up to the cloud."]
+                return failed([error: "The hub refused the cloud backup: ${_hubErrorMessage(e)}", note: "Nothing was backed up to the cloud."])
             }
             return [success: false, cloud: true, outcome: "unknown",
                     error: "The cloud backup request ${status != null ? 'failed on the hub (HTTP ' + status + ')' : 'got no answer'}: ${_hubErrorMessage(e)}",
@@ -3851,8 +3873,8 @@ private Map _createCloudBackup() {
         }
         String error = (r.message ?: "The hub did not report success.").toString()
         mcpLog("warn", "hub-admin", "cloud backup failed: ${error}")
-        return [success: false, cloud: true, error: error,
-                note: "Check hub_list_backups(scope='hub_cloud') for a new entry before retrying. If there is none, check the cloud backup subscription and the hub's internet connection (Settings > Backup and Restore)."]
+        return failed([error: error,
+                note: "Check hub_list_backups(scope='hub_cloud') for a new entry before retrying. If there is none, check the hub's internet connection."])
     }.call(null)
 }
 private _setHubBackupSchedule(Map schedule) {
@@ -4049,10 +4071,9 @@ private Map _downloadCloudBackup(Map spec) {
         String ext = (part == "files") ? ".tar.gz" : ".lzf"
         String name = "cloud-backup-${part}-${new Date(now()).format('yyyyMMdd-HHmmss')}${ext}"
         def total = _cloudBackupSize(spec.path.toString())
-        if (part == "database" && total.size != null && total.hubUID && total.hubUID.toString() == _getHub2HubData()?.hubId?.toString()) {
+        if (part == "database" && total.size != null && total.thisHub == true) {
             try {
-                def local = _parseJsonOrNull(hubInternalGet("/hub2/localBackups"))
-                Long db = (local instanceof List) ? local.findAll { it instanceof Map && it.fullBackup != true }.collect { _parseSizeBytes(it.fileSize) }.max() : null
+                Long db = _localBackupList().findAll { it instanceof Map && it.fullBackup != true }.collect { _parseSizeBytes(it.fileSize) }.max()
                 if (db != null) total.size = Math.min(total.size as long, db)
             } catch (Exception e) {
                 mcpLog("warn", "hub-admin", "local backup list unreadable (${_hubErrorMessage(e)})")
@@ -4095,9 +4116,7 @@ private _listHubBackups(boolean wantLocal, boolean wantCloud) {
     def out = [local: null, cloud: null, errors: []]
     if (wantLocal) {
         try {
-            def parsed = _parseJsonOrNull(hubInternalGet("/hub2/localBackups"))
-            if (!(parsed instanceof List)) throw new IllegalStateException("the hub did not return its local backup list")
-            out.local = parsed.collect {
+            out.local = _localBackupList().collect {
                 [name: it.name, createTime: it.createTime, createTimeOrig: it.createTimeOrig, size: it.fileSize,
                  fullBackup: it.fullBackup == true, hasZWave: it.hasZWave == true, hasZigbee: it.hasZigbee == true,
                  platformVersion: it.platformVersion]
@@ -4106,33 +4125,37 @@ private _listHubBackups(boolean wantLocal, boolean wantCloud) {
     }
     if (wantCloud) {
         try {
-            def list = _cloudBackupList()
-            String mine = list ? _getHub2HubData()?.hubId?.toString() : null
-            out.cloud = list.collect {
-                [path: it.path, createTime: it.createTime, size: it.fileSize, hubVersion: it.hubVersion, hubName: it.hubName] +
-                    (mine && it.hubUID ? [thisHub: it.hubUID.toString() == mine] : [:])
-            }
+            out.cloud = _cloudBackupList().collect { it.findAll { k, v -> k != "fileSize" } + [size: it.fileSize] }
         } catch (Exception e) { mcpLogError("hub-admin", "list cloud hub backups failed", e); out.errors << "cloud: ${_hubErrorMessage(e)}" }
     }
     return out
+}
+private List _localBackupList() {
+    def parsed = _parseJsonOrNull(hubInternalGet("/hub2/localBackups"))
+    if (!(parsed instanceof List)) throw new IllegalStateException("the hub did not return its local backup list")
+    return parsed
+}
+private Map _listedHubBackup(boolean local, String name) {
+    try {
+        return [entry: (local ? _localBackupList() : _cloudBackupList()).find { it instanceof Map && (local ? it.name : it.path)?.toString() == name }]
+    } catch (Exception e) {
+        mcpLog("warn", "hub-admin", "${local ? 'local' : 'cloud'} backup list unreadable (${_hubErrorMessage(e)})")
+        return [error: _hubErrorMessage(e)]
+    }
 }
 private List _cloudBackupList() {
     def parsed = _parseJsonOrNull(hubInternalGet("/hub2/cloudBackups", [reload: false]))
     String message = (parsed instanceof Map) ? parsed.message?.toString()?.trim() : null
     if (message || !(parsed instanceof Map) || !(parsed.backups instanceof List)) throw new IllegalStateException(message ?: "the hub did not return its cloud backup list")
-    return parsed.backups
+    return parsed.backups.collect { it instanceof Map ? it.findAll { k, v -> k != "account" } : it }
 }
 private Map _cloudBackupSize(String path) {
-    def entry
-    try {
-        entry = _cloudBackupList().find { it instanceof Map && it.path?.toString() == path }
-    } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "cloud backup list unreadable (${_hubErrorMessage(e)})")
-        return [reason: "unreadable", message: _hubErrorMessage(e)]
-    }
+    Map listed = _listedHubBackup(false, path)
+    if (listed.error) return [reason: "unreadable", message: listed.error]
+    def entry = listed.entry
     if (entry == null) return [reason: "notListed"]
     Long size = _parseSizeBytes(entry.fileSize)
-    return (size != null) ? [size: size, hubUID: entry.hubUID] : [reason: "sizeUnknown"]
+    return (size != null) ? [size: size, thisHub: entry.thisHub] : [reason: "sizeUnknown"]
 }
 private String _sizeLookupError(Map looked, String name) {
     if (looked.reason == "notListed") return "No backup '${name}' is in the hub's cloud backup list.".toString()
@@ -4144,17 +4167,6 @@ private Long _parseSizeBytes(value) {
     if (!m.find()) return null
     def mult = [B: 1L, KB: 1024L, MB: 1024L * 1024, GB: 1024L * 1024 * 1024].get((m.group(2) ?: "B").toUpperCase())
     return ((m.group(1) as BigDecimal) * mult) as Long
-}
-private boolean _isFullLocalHubBackup(String fileName) {
-    try {
-        def raw = hubInternalGet("/hub2/localBackups")
-        def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
-        def entry = (parsed instanceof List) ? parsed.find { it instanceof Map && it.name?.toString() == fileName } : null
-        if (entry != null) return entry.fullBackup == true
-    } catch (Exception e) {
-        mcpLog("warn", "hub-admin", "_isFullLocalHubBackup: local backup list unreadable (${_hubErrorMessage(e)}); deciding from the file name")
-    }
-    return fileName.toLowerCase().endsWith(".tar.gz")
 }
 private Map _fullRestoreOptions(opts) {
     if (opts != null && !(opts instanceof Map)) throw new IllegalArgumentException("fullRestore must be an object: {restoreZigbee, restoreZwave, restoreFiles, deleteExistingFiles, allowZwaveFirmwareMismatch} (all booleans, default false).")
@@ -4185,24 +4197,38 @@ private Map _restoreUploadedFullBackup(byte[] bytes, String fileName, Map opts) 
         return failed + [error: "Upload of the full backup failed: ${(up instanceof Map) ? (up.message ?: up.error ?: 'hub rejected the upload') : 'unexpected response'}",
                 note: "Nothing was restored."]
     }
-    String missing = _partsNotInBackup(opts, up.backup)
-    if (missing) return failed + [error: missing, note: "Nothing was restored. Retry without the option the error names."]
-    return _sendRestore("/hub2/restoreFullLocalBackup", "hub-full", "hub_uploaded", [:], opts, up.backup)
+    return _partsRefusal(opts, up.backup, up.backup?.hasZigbee, false, failed) ?:
+        _sendRestore("/hub2/restoreFullLocalBackup", "hub-full", "hub_uploaded", [:], opts, [backup: up.backup])
 }
-private String _partsNotInBackup(Map opts, held) {
-    if (!(held instanceof Map)) return null
+private Map _partsRefusal(Map opts, held, hasZigbee, boolean cloud, Map failed) {
     def missing = []
-    if (opts.restoreZigbee && held.hasZigbee == false) missing << "Zigbee data (restoreZigbee)"
-    if (opts.restoreZwave && held.zWaveDetails?.hasZWave == false) missing << "Z-Wave data (restoreZwave)"
-    if (opts.restoreFiles && held.hasFiles == false) missing << "File Manager files (restoreFiles)"
-    if (missing) return "The hub says this backup does not hold: ${missing.join(', ')}.".toString()
+    if (opts.restoreZigbee && hasZigbee != true) missing << "Zigbee data (restoreZigbee)"
+    if (opts.restoreZwave && held?.zWaveDetails?.hasZWave != true) missing << "Z-Wave data (restoreZwave)"
+    if (opts.restoreFiles && held?.hasFiles != true) missing << "File Manager files (restoreFiles)"
+    String error = missing ? "The hub does not report this backup as holding: ${missing.join(', ')}." : opts.restoreZwave ? _zwaveNotRestorable(held.zWaveDetails, cloud) : null
     int left = _filesLeftOut(held)
-    return (opts.deleteExistingFiles && left > 0) ? "The hub left ${left} File Manager file(s) out of this backup, so deleteExistingFiles could delete files it cannot bring back.".toString() : null
+    if (!error && opts.deleteExistingFiles && left > 0) error = "The hub left ${left} File Manager file(s) out of this backup, so deleteExistingFiles could delete files it cannot bring back."
+    return error ? failed + [error: error.toString(), backup: held, note: "Nothing was restored. Retry without the option the error names."] : null
 }
 private int _filesLeftOut(held) {
-    return (held instanceof Map && held.fileManagerDegraded == true) ? ((held.fileManagerExcludedCount ?: 0) as int) : 0
+    return (held?.fileManagerDegraded == true) ? ((held.fileManagerExcludedCount ?: 0) as int) : 0
 }
-private Map _sendRestore(String path, String type, String location, Map query, Map opts = null, held = null) {
+private String _zwaveNotRestorable(Map zwave, boolean cloud) {
+    String had = zwave.zWaveBackupFormat
+    String runs = zwave.activeZWaveFormat
+    String why = null
+    if (!had || !runs) why = "the hub does not name both Z-Wave formats"
+    else if (zwave.sameHub != true && !(had == "zwave-js-v1" && runs == "zwave-js-v1")) why = "Z-Wave data from another hub needs Z-Wave JS on both hubs"
+    else if (had != runs) why = "the backup and this hub use different Z-Wave software"
+    else if (!cloud && had == "serialapi-v1") why = "legacy Z-Wave data is not restored from a full local backup"
+    return why ? "The Z-Wave data in this backup cannot be restored here (restoreZwave): ${why} (backup: ${had}, this hub: ${runs}).".toString() : null
+}
+private String _uncheckedBackupNote(Map listed, String scope, Exception failure) {
+    return "Nothing was restored. " + ((failure != null && _httpStatusOf(failure) == null) ? "The hub may still be reading the backup: wait a few minutes before retrying." :
+        (!listed.error && listed.entry == null) ? "The hub's list does not show this backup: see hub_list_backups(scope='${scope}')." :
+        "Retry once the cause in the hub's message is gone.")
+}
+private Map _sendRestore(String path, String type, String location, Map query, Map opts = null, Map held = [:], String session = null) {
     return { wrapped ->
         Map failed = [success: false, type: type, location: location,
                       note: "The hub's message says what was restored if it names a part. A restore can fail after the database was replaced, and the hub then reboots: check the hub before retrying."]
@@ -4210,7 +4236,7 @@ private Map _sendRestore(String path, String type, String location, Map query, M
                                               restoreFiles: opts.restoreFiles, deleteExistingFiles: opts.deleteExistingFiles, t: now()]
         def r
         try {
-            r = _parseJsonOrNull(hubInternalGet(path, choices + query, 120))
+            r = _parseJsonOrNull(session ? hubInternalGetInSession(path, choices + query, session, 120) : hubInternalGet(path, choices + query, 120))
             if (!(r instanceof Map)) throw new IllegalStateException("the hub's answer was not readable")
         } catch (Exception e) {
             mcpLogError("hub-admin", "restore request ${path} failed", e)
@@ -4219,9 +4245,8 @@ private Map _sendRestore(String path, String type, String location, Map query, M
                     note: "The hub may be rebooting into the restore. Do not resend: wait a few minutes, then check hub_get_info (uptime) before deciding."]
         }
         if (r.success == true) {
-            return [success: true, type: type, location: location] +
-                   (opts == null ? [:] : [restored: [database: true, zigbee: opts.restoreZigbee, zwave: opts.restoreZwave, files: opts.restoreFiles]]) +
-                   (opts?.restoreFiles && _filesLeftOut(held) ? [filesNotInBackup: _filesLeftOut(held)] : [:]) +
+            int left = opts?.restoreFiles ? _filesLeftOut(held.backup?.fileManagerDetails ?: held.backup) : 0
+            return [success: true, type: type, location: location, hubAnswer: r] + held + (left ? [filesNotInBackup: left] : [:]) +
                    [message: "Restore accepted — the hub is rebooting now and will be unreachable for several minutes.",
                     note: "Re-check hub reachability after the reboot."]
         }
@@ -4240,52 +4265,52 @@ private Map _sendRestore(String path, String type, String location, Map query, M
         return failed + [error: r.message ?: r.error ?: "The hub did not report success."]
     }.call(null) as Map
 }
-private Map _restoreLocalFullBackup(String fileName, Map opts) {
+private Map _restoreLocalFullBackup(String fileName, Map opts, Map listed) {
     Map failed = [success: false, type: "hub-full", location: "hub_local"]
     def saved
+    Exception failure = null
     try {
-        saved = _parseJsonOrNull(hubInternalGet("/hub2/inspectSavedFullLocalBackup", [fileName: fileName], 50))
+        saved = _parseJsonOrNull(hubInternalGet("/hub2/inspectSavedFullLocalBackup", [fileName: fileName], 120))
     } catch (Exception e) {
+        failure = e
         saved = [message: _hubErrorMessage(e)]
     }
     if (!(saved instanceof Map) || saved.success != true) {
-        return failed + [error: ((saved instanceof Map) ? saved.message : null) ?: "The hub did not check the saved backup.",
-                note: "Nothing was restored. Check the name with hub_list_backups(scope='hub_local')."]
+        return failed + [error: ((saved instanceof Map) ? saved.message : null) ?: "The hub did not check the saved backup.", note: _uncheckedBackupNote(listed, "hub_local", failure)]
     }
-    String missing = _partsNotInBackup(opts, saved.backup)
-    if (missing) return failed + [error: missing, note: "Nothing was restored. Retry without the option the error names."]
-    return _sendRestore("/hub2/restoreFullLocalBackup", "hub-full", "hub_local", [fileName: fileName], opts, saved.backup)
+    return _partsRefusal(opts, saved.backup, saved.backup?.hasZigbee, false, failed) ?:
+        _sendRestore("/hub2/restoreFullLocalBackup", "hub-full", "hub_local", [fileName: fileName], opts, [backup: saved.backup])
 }
 private Map _restoreCloudBackup(String cloudPath, String password, Map opts) {
     return { wrapped ->
+        Map failed = [success: false, type: "hub-db", location: "hub_cloud"]
+        Map listed = _listedHubBackup(false, cloudPath)
         def prep
+        String session = null
+        Exception failure = null
         try {
-            prep = hubInternalPostJson("/hub2/prepareCloudRestore", null, 50, false, [fileName: cloudPath])
+            def answer = hubInternalPostInSession("/hub2/prepareCloudRestore", [fileName: cloudPath], null, 300)
+            session = answer?.setCookie
+            prep = _parseJsonOrNull(answer?.data)
         } catch (Exception e) {
+            failure = e
             prep = [message: _hubErrorMessage(e)]
         }
-        String error = null
-        String next = "Check the path with hub_list_backups(scope='hub_cloud')."
-        boolean locked = prep instanceof Map && prep.passwordProtected == true
-        Map held = (prep instanceof Map) ? (prep.fileManagerDetails ?: [:]) + [zWaveDetails: prep.zWaveDetails] : [:]
         if (!(prep instanceof Map) || prep.success != true || !prep.restoreToken) {
-            error = ((prep instanceof Map) ? prep.message : null) ?: "The hub did not check the cloud backup."
-        } else if (locked && !password) {
-            error = "This cloud backup is password-protected."
-            next = "Retry with cloudBackupPassword."
-        } else {
-            error = _partsNotInBackup(opts, held)
-            next = "Retry without the option the error names."
+            return failed + [error: ((prep instanceof Map) ? prep.message : null) ?: "The hub did not check the cloud backup.", note: _uncheckedBackupNote(listed, "hub_cloud", failure)]
         }
-        if (error == null) {
+        Map held = [backup: prep.findAll { k, v -> k != "restoreToken" }] + (listed.entry ? [listedBackup: listed.entry] : [:])
+        boolean locked = prep.passwordProtected == true
+        Map refusal = (locked && !password) ?
+            failed + [error: "This cloud backup is password-protected.", note: "Nothing was restored. Retry with cloudBackupPassword."] :
+            _partsRefusal(opts, (prep.fileManagerDetails ?: listed.entry ?: [:]) + [zWaveDetails: prep.zWaveDetails], listed.entry?.hasZigbee, true, failed)
+        if (!refusal) {
             return _sendRestore("/hub2/restoreCloudBackup", "hub-db", "hub_cloud",
-                                [fileName: cloudPath, restorePassword: locked ? password : "", restoreToken: prep.restoreToken], opts, held)
+                                [fileName: cloudPath, restorePassword: locked ? password : "", restoreToken: prep.restoreToken], opts, held, session)
         }
-        if (prep instanceof Map && prep.restoreToken) {
-            try { hubInternalPostJson("/hub2/discardPreparedCloudRestore", null, 30, false, [restoreToken: prep.restoreToken]) }
-            catch (Exception e) { mcpLog("warn", "hub-admin", "prepared cloud restore not discarded: ${_hubErrorMessage(e)}") }
-        }
-        return [success: false, type: "hub-db", location: "hub_cloud", error: error, note: "Nothing was restored. ${next}".toString()]
+        try { hubInternalPostInSession("/hub2/discardPreparedCloudRestore", [restoreToken: prep.restoreToken], session, 30) }
+        catch (Exception e) { mcpLog("warn", "hub-admin", "prepared cloud restore not discarded: ${_hubErrorMessage(e)}") }
+        return refusal + held
     }.call(null) as Map
 }
 private _restoreHubBackup(String location, Map args) {
@@ -4296,7 +4321,8 @@ private _restoreHubBackup(String location, Map args) {
     }
     if (!args.fileName) throw new IllegalArgumentException("scope=hub_local restore requires fileName (from hub_list_backups scope=hub_local)")
     String fileName = args.fileName.toString()
-    if (_isFullLocalHubBackup(fileName)) return _restoreLocalFullBackup(fileName, fullOpts ?: _fullRestoreOptions(null))
+    Map listed = _listedHubBackup(true, fileName)
+    if (listed.entry ? listed.entry.fullBackup == true : fileName.toLowerCase().endsWith(".tar.gz")) return _restoreLocalFullBackup(fileName, fullOpts ?: _fullRestoreOptions(null), listed)
     if (fullOpts != null) throw new IllegalArgumentException("fullRestore applies only to a full backup (fullBackup:true in hub_list_backups) or a cloud backup; '${fileName}' is a database backup.")
     return _sendRestore("/hub2/restoreLocalBackup", "hub-db", "hub_local", [fileName: fileName])
 }
@@ -4323,10 +4349,8 @@ def toolDeleteHubBackup(args) {
         def error = parsed.message ?: parsed.error
         if (!error) {
             String name = (local ? args.fileName : args.path).toString()
-            def listed = null
-            try { listed = local ? _parseJsonOrNull(hubInternalGet("/hub2/localBackups")) : _cloudBackupList() }
-            catch (Exception e) { mcpLog("warn", "hub-admin", "backup list unreadable (${_hubErrorMessage(e)})") }
-            boolean gone = listed instanceof List && !listed.any { it instanceof Map && (local ? it.name : it.path)?.toString() == name }
+            Map listed = _listedHubBackup(local, name)
+            boolean gone = !listed.error && listed.entry == null
             error = gone ? "No backup '${name}' is in the hub's ${local ? 'local' : 'cloud'} backup list.".toString() : "hub reported failure"
         }
         return [success: false, scope: scope, error: error,
@@ -36244,6 +36268,9 @@ private Map _meshLinkFailure(String component, String what, String listKey, Bool
 def hubInternalGetInSession(String path, Map query, String sessionCookie, int timeout = 30) {
     _hubRequest('GET', path, [query: query, timeout: timeout, returnShape: 'text', cookie: sessionCookie])
 }
+def hubInternalPostInSession(String path, Map query, String sessionCookie = null, int timeout = 30) {
+    _hubRequest('POST', path, [query: query, timeout: timeout, requestContentType: "application/json", keepAlive: true, returnShape: 'struct', cookie: sessionCookie])
+}
 def hubInternalGetRaw(String path, Map query = null, int timeout = 30, boolean isRetry = false) {
     _hubRequest('GET', path, [query: query, timeout: timeout, returnShape: 'struct',
                               followRedirects: false, handle3xx: true, isRetry: isRetry])
@@ -38996,18 +39023,18 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 
 Also sets the hub's automatic-backup schedule. Pass a `schedule` object {hour 0-23, minute 0-59, localBackupFrequency, cloudBackupFrequency (days; enum 0,1,2,3,5,7,14,21,28; 0=off), cloudBackupPassword}. An empty object, an unknown field or a bad value is refused before anything is sent. `scheduleOnly=true` (with a schedule) sets the schedule only and creates no backup. Omitted schedule fields are read-merged (keep their current value). `cloudBackupPassword` is optional: without it the stored password is kept, and a hub with none set stays without one; a blank one is refused. Remove a stored password in Settings > Backup and Restore. A schedule save the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: read the schedule with hub_list_backups(scope='hub_local') before retrying.
 
-A local backup, database or full, answers once the hub has written it. When the hub refuses one (another backup is running, or `full=true` without the subscription), `error` is its own reason and nothing was backed up; `partial:true` then means the settings sent on the same call were saved. With no answer in 150 seconds (57 for a 2025-11-25 client), or a server error (HTTP 5xx) or something unreadable, the call returns `outcome: "unknown"`. The hub finishes a backup it started, so check hub_list_backups(scope='hub_local') for a new entry before retrying; destructive tools accept a finished one from that list.
+A local backup, database or full, answers once the hub has written it. When the hub refuses one (another backup is running, or `full=true` without the subscription), `error` is its own reason and nothing was backed up; `partial:true` then means the settings sent on the same call were saved. With no answer in 150 seconds (57 for a 2025-11-25 client), or a server error (HTTP 5xx) or something unreadable, the call returns `outcome: "unknown"`. The hub finishes a backup it started, so check hub_list_backups(scope='hub_local') for a new entry before retrying. An entry can be listed while the hub is still writing it: use it only once its size stops changing. Destructive tools accept a finished one from that list. When a full backup fails, `hubAlert` is the hub's own alert about it (the disk space needed and available, for example); the hub keeps that alert until a full backup succeeds, so it can describe an earlier failure.
 
-- **`cloud=true`** runs "Back up to the cloud now" (the cloud backup subscription): the hub makes a backup and uploads it, and answers when the upload ends. Send it alone, with confirm=true (other options only as an explicit false). A hub whose schedule block says `hasCloudBackupEntitlements:false` is refused before anything is sent. A completed backup returns `success:true` with `parts` (database, zigbee, zwave, fileManager, upload: which parts the hub reports done); `degraded:true` with a `warning` means the hub finished with a problem it reported. After a failed one, check the cloud list for a new entry before retrying. This call does not update this app's own 24h backup record. The upload can take several minutes. If the call's answer is lost, or it returns `outcome: "unknown"` (the hub never answered, or answered with a server error (HTTP 5xx) or something unreadable), check hub_list_backups(scope='hub_cloud') for the new entry before retrying.
+- **`cloud=true`** runs "Back up to the cloud now" (the cloud backup subscription): the hub makes a backup and uploads it, and answers when the upload ends. Send it alone, with confirm=true (other options only as an explicit false). A completed backup returns `success:true` with `parts` (database, zigbee, zwave, fileManager, upload: which parts the hub reports done); `degraded:true` with a `warning` means the hub finished with a problem it reported. After a failed one, `error` is the hub's answer and `lastCloudBackupMessage` the message the hub has stored, which can give the reason but can also be from an earlier backup; `hasCloudBackupEntitlements:false` means the hub has no cloud backup subscription. Check the cloud list for a new entry before retrying. This call does not update this app's own 24h backup record. The upload can take several minutes. If the call's answer is lost, or it returns `outcome: "unknown"` (the hub never answered, or answered with a server error (HTTP 5xx) or something unreadable), check hub_list_backups(scope='hub_cloud') for the new entry before retrying.
 - **`full=true`** creates a full local backup (Full Local Backup subscription): a `.tar.gz` with the database, File Manager files up to 100 MiB, and the Zigbee and Z-Wave data of radios that are on. It is listed with `fullBackup:true` and stamps the 24h gate like a database backup. The hub keeps only the newest full backup made this way: a new one replaces the last (scheduled ones stay). A hub without the feature (`hasFullLocalBackup:false` in the schedule block) refuses it. `mock=true` with `full=true` stamps the gate without any backup, like a database mock.
 - **`networkBackup={enabled, networkPath, username, password}`** sets the network-share (SMB) copy the hub makes of each full backup. Omitted fields keep their value, the password included; the password is never returned. A share save the hub does not confirm returns `outcome: "unknown"`, like a schedule save. `enabled=true` with no share path (given or stored) is refused before anything, the schedule included, is changed. **`testNetworkBackup=true`** tests the share connection (after applying `networkBackup` when both are given). With `scheduleOnly=true` the call changes these settings without creating a backup.
 - **`cloudDownload={path, cloudBackupPassword?, part?}`** (`path` from hub_list_backups(scope='hub_cloud'), the password only if the backup has one) copies a cloud backup into File Manager without creating a backup: `part='database'` (default) is the `.lzf` database, `part='files'` the File Manager archive. Send it alone, with confirm=true (it writes a file). The copy lands at `http://<HUB_IP>/local/cloud-backup-<part>-<time>.lzf` (`.tar.gz` for files); a reply that is not a backup (an error page or message) is refused, not saved. The copy is held in memory, so a part estimated at over 16 MB is refused before the download, as is a backup the cloud list gives no size for. The list gives only the total `size`, and rounds it down, so the estimate is that total (the real size can be just under 1 MB more, and is checked again at the download); for the `database` of this hub's own backup it is the largest local database backup when that is smaller. A hub with no local database backup listed can make one with hub_create_backup and retry.
 
 ### hub_list_backups
 
-`scope=source` (default) lists auto-created code and rule backups, each with a `backupKey`, 50 a page, newest first: pass the returned `nextCursor` as `cursor` for the next page. `scope=hub_local` / `hub_cloud` / `hub` / `all` return whole-hub DB backups under `hubLocalBackups` / `hubCloudBackups`. A local backup's `name` and a cloud backup's `path` feed hub_restore_backup and hub_delete_backup. The cloud list covers every hub on the account: `thisHub:true` marks this hub's own backups (absent when the hub's id cannot be read), so filter on it before choosing "the latest". Cloud entries also carry `size` (database and files together). Local entries carry `size`, `platformVersion` and `fullBackup`; a full backup (`fullBackup:true`, a .tar.gz that also holds File Manager files and the radio data flagged by `hasZigbee` / `hasZWave`) restores through hub_restore_backup's full-restore flow (`fullRestore`).
+`scope=source` (default) lists auto-created code and rule backups, each with a `backupKey`, 50 a page, newest first: pass the returned `nextCursor` as `cursor` for the next page. `scope=hub_local` / `hub_cloud` / `hub` / `all` return whole-hub DB backups under `hubLocalBackups` / `hubCloudBackups`. A local backup's `name` and a cloud backup's `path` feed hub_restore_backup and hub_delete_backup. The cloud list covers every hub on the account: `thisHub:true` marks this hub's own backups, so filter on it before choosing "the latest". Cloud entries are the hub's own, with `size` (database and files together), `hasZigbee`, `hasZWave` and `hasFiles` (what the backup holds). Local entries carry `size`, `platformVersion` and `fullBackup`; a full backup (`fullBackup:true`, a .tar.gz that also holds File Manager files and the radio data flagged by `hasZigbee` / `hasZWave`) restores through hub_restore_backup's full-restore flow (`fullRestore`).
 
-The hub scopes (`hub_local` / `hub_cloud` / `hub` / `all`) also return the current automatic-backup `schedule` block: `localBackupFrequency` and `cloudBackupFrequency` (both in DAYS, 0=off), the daily `hour`/`minute`, the `localBackupEnabled`/`cloudBackupEnabled` convenience flags, the `hasCloudBackupEntitlements`/`hasCloudRestoreEntitlements` cloud flags, `hasFullLocalBackup`, `fullLocalBackupSupported`, `fileManagerBackupExcludedCount` (files left out of full backups by the 100 MiB limit), `lastCloudBackupSuccess`, `lastCloudBackupDegraded` and `lastCloudBackupMessage` (how the last cloud backup that ran ended; a refused request does not change them), `lastNetworkBackupMessage`, `zwaveJsEnabled`, `zigbeeDisabled` and `zwaveDisabled`. They also return `networkBackup` `{enabled, networkPath, username, passwordSet}` (`{error, note}` with the hub's own reason when it refuses them, as it does without the Full Local Backup subscription). No password is **ever** returned. A backup list or schedule the hub could not read is reported under `hubBackupErrors` with `partial:true`, and that list is left out: a missing `hubCloudBackups` does not mean there are none. A failed share read is an `error` inside `networkBackup` only. To CHANGE them, call hub_create_backup with a `schedule` or `networkBackup` object.
+The hub scopes (`hub_local` / `hub_cloud` / `hub` / `all`) also return the current automatic-backup `schedule` block: `localBackupFrequency` and `cloudBackupFrequency` (both in DAYS, 0=off), the daily `hour`/`minute`, the `localBackupEnabled`/`cloudBackupEnabled` convenience flags, the `hasCloudBackupEntitlements`/`hasCloudRestoreEntitlements` cloud flags, `hasFullLocalBackup`, `fullLocalBackupSupported`, `fileManagerBackupExcludedCount` (files left out of full backups by the 100 MiB limit), `lastCloudBackupSuccess`, `lastCloudBackupDegraded` and `lastCloudBackupMessage` (what the hub stored about its last cloud backup, or about why it skipped one), `lastNetworkBackupMessage`, `zwaveJsEnabled`, `zigbeeDisabled` and `zwaveDisabled`. They also return `networkBackup` `{enabled, networkPath, username, passwordSet}` (`{error, note}` with the hub's own reason when it refuses them, as it does without the Full Local Backup subscription). No password is **ever** returned. A backup list or schedule the hub could not read is reported under `hubBackupErrors` with `partial:true`, and that list is left out: a missing `hubCloudBackups` does not mean there are none. A failed share read is an `error` inside `networkBackup` only. To CHANGE them, call hub_create_backup with a `schedule` or `networkBackup` object.
 
 ### hub_get_backup
 
@@ -39031,9 +39058,9 @@ Reads the saved source from one backup -- use it to inspect or diff a prior vers
 - A rule or app restore names the path it used in `restoredVia`, also when that path failed, so read `success` first: `nativeStateReplay` (the complete native state, into the existing rule or a deleted Button Rule made again), `nativeImport` (a copy with a new ID, made from the hub's export) or `settingsReplay` (saved settings only, in place or into a recreated app). A restore refused before a path is chosen, one that answers `alreadyRestored` (an earlier restore of this backup made the copy in `ruleId`, so nothing was created) and a Visual Rule restore do not return it.
 - A backup of a rule with an unfinished expression (one ending in AND) is refused while its rule exists, in place or as a replacement. An open IF or Repeat block is restored as it was. A deleted rule is still recreated as it was from the export in the backup: `structuralIssues` lists what to repair with hub_set_rule(operation='update').
 
-- `scope=hub_local` (`fileName`) and `scope=hub_cloud` (`path`, and `cloudBackupPassword` if the backup has one) -- restore the WHOLE hub DB and REBOOT the hub. A cloud backup listed with `thisHub:false` puts another hub's database on this one (a migration): use one only when the user asks for that. A cloud backup is checked by the hub before it is restored; one with a password is refused without `cloudBackupPassword`. A full local backup (`fullBackup:true`) is restored by the hub from its own storage, whatever its size. When the hub answers that a restore failed, `error` is its own message, which says what was restored if it names a part: a restore can fail after the database was replaced, and the hub then reboots, so check the hub before retrying.
+- `scope=hub_local` (`fileName`) and `scope=hub_cloud` (`path`, and `cloudBackupPassword` if the backup has one) -- restore the WHOLE hub DB and REBOOT the hub. A cloud backup listed with `thisHub:false` puts another hub's database on this one (a migration): use one only when the user asks for that. The hub downloads and checks a cloud backup before it restores it, which can take minutes: when the call's answer is lost, check hub_get_info (uptime) before retrying. One with a password is refused without `cloudBackupPassword`. When the hub will not check a backup, `error` is its reason and nothing was restored. A full local backup (`fullBackup:true`) is restored by the hub from its own storage, whatever its size. When the hub answers that a restore failed, `error` is its own message, which says what was restored if it names a part: a restore can fail after the database was replaced, and the hub then reboots, so check the hub before retrying.
 - `scope=hub_uploaded` -- fetch a backup from `backupUrl` and restore it (open-world). The fetched file decides the route: a `.tar.gz` full backup runs the full-restore flow, a `.lzf` database backup the database restore, and anything else is refused. `fullRestore` needs a full backup and is refused with a `.lzf` URL. The URL's size is read first with a one-byte range request (or the declared length of a host that ignores it): a backup over 16 MB (8 MB for a `.lzf` URL), or one whose size the host does not report, is refused before it is fetched. The URL may not point at this hub (loopback or its own address) except a File Manager file under `/local/<file name>` on the hub's web port (a percent-encoded name works), which is read through the File Manager with its listed size; it must use a host name or a dotted-quad IPv4 address. A size check that fails names its reason (an HTTP status, a DNS failure).
-- `fullRestore={restoreZigbee, restoreZwave, restoreFiles, deleteExistingFiles, allowZwaveFirmwareMismatch}` (booleans, all default false) picks what comes back besides the database, for a full `hub_local` backup, a `hub_uploaded` archive or a `hub_cloud` backup. `deleteExistingFiles` needs `restoreFiles`. A part the hub says the backup does not hold is refused before anything is restored; for a `hub_cloud` backup it does not say so for Zigbee. The hub leaves File Manager files over its 100 MiB limit out of a backup: a restore with `restoreFiles` counts them in `filesNotInBackup`, and one with `deleteExistingFiles` is refused, because files it deletes might not come back. A restore request the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: the hub may be rebooting into the restore, so check it before retrying. A Z-Wave firmware or Z-Wave stack mismatch between hub and backup is refused with the reason; `allowZwaveFirmwareMismatch=true` restores over a hub whose Z-Wave firmware is newer. A `hub_uploaded` archive over 16 MB is refused (the web UI takes up to 150 MB).''',
+- `fullRestore={restoreZigbee, restoreZwave, restoreFiles, deleteExistingFiles, allowZwaveFirmwareMismatch}` (booleans, all default false) picks what comes back besides the database, for a full `hub_local` backup, a `hub_uploaded` archive or a `hub_cloud` backup. `deleteExistingFiles` needs `restoreFiles`. A part the hub does not report the backup as holding is refused before anything is restored. So is `restoreZwave` where the hub's own page would leave Z-Wave out: backup and hub use different Z-Wave software, the backup is another hub's and the two are not both on Z-Wave JS, or a full local backup holds legacy Z-Wave data. An accepted restore returns `hubAnswer` (the hub's reply; its flag for a part can be true although that part was not asked for), `backup` (what the hub said the backup holds) and, for a cloud backup, `listedBackup` (its entry in the cloud list). The hub leaves File Manager files over its 100 MiB limit out of a backup: a restore with `restoreFiles` counts them in `filesNotInBackup`, and one with `deleteExistingFiles` is refused, because files it deletes might not come back. A restore request the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: the hub may be rebooting into the restore, so check it before retrying. A Z-Wave firmware or Z-Wave stack mismatch between hub and backup is refused with the reason; `allowZwaveFirmwareMismatch=true` restores over a hub whose Z-Wave firmware is newer. A `hub_uploaded` archive over 16 MB is refused (the web UI takes up to 150 MB).''',
         file_manager: '''## File Manager
 
 Files download from http://<hub IP>/local/<filename> (`downloadUrlBase` in hub_list_files, `directDownload` in hub_read_file and hub_write_file results, `backupDownload` for the backup copy hub_write_file or hub_delete_file takes).
