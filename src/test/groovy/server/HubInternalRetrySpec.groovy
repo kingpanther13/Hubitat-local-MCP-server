@@ -343,6 +343,25 @@ class HubInternalRetrySpec extends ToolSpecBase {
         sentHeaders?.Cookie == 'JSESSIONID=cached; HUBSESSION=abc'
     }
 
+    def "a POST in a session returns the session the hub opened, and sends the one it is given"() {
+        given:
+        enableHubSecurity()
+        seedCachedCookie('JSESSIONID=cached')
+        def sent = []
+        httpPostHandler = { Map params, Closure cb -> sent << params; cb.call([status: 200, data: '{"success":true}', headers: ['Set-Cookie': 'HUBSESSION=abc; Path=/']]) }
+
+        when:
+        def opened = script.hubInternalPostInSession('/hub2/prepareCloudRestore', [fileName: 'a/b'], null, 300)
+        script.hubInternalPostInSession('/hub2/discardPreparedCloudRestore', [restoreToken: 't'], opened.setCookie)
+
+        then:
+        opened.setCookie == 'HUBSESSION=abc'
+        opened.data == '{"success":true}'
+        sent*.timeout == [300, 30]
+        sent*.query == [[fileName: 'a/b'], [restoreToken: 't']]
+        sent*.headers*.Cookie == ['JSESSIONID=cached', 'JSESSIONID=cached; HUBSESSION=abc']
+    }
+
     def "a struct (form) caller treats a committed 2xx with an unreadable body as success (status + null data), not a failure"() {
         given:
         enableHubSecurity()

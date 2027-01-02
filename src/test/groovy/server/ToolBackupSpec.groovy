@@ -19,6 +19,7 @@ class ToolBackupSpec extends ToolSpecBase {
 
     private Map posted
     private List posts
+    private List sessionGets = []
     private Map postReplies
 
     def setupSpec() {
@@ -45,6 +46,16 @@ class ToolBackupSpec extends ToolSpecBase {
             posts << [path: path, body: body, timeout: t, query: q]
             if (body != null) { posted.path = path; posted.body = new JsonSlurper().parseText(body) }
             return postReplies.containsKey(path) ? postReplies[path].call() : [success: true]
+        }
+        // The hub opens a session for a POST sent without one and keeps the prepared restore in it.
+        script.metaClass.hubInternalPostInSession = { String path, Map q, String session = null, int t = 30 ->
+            posts << [path: path, query: q, session: session, timeout: t]
+            def answer = postReplies[path].call()
+            return [status: 200, data: answer instanceof Map ? groovy.json.JsonOutput.toJson(answer) : answer] + (session ? [:] : [setCookie: 'HUBSESSION=prep-1'])
+        }
+        script.metaClass.hubInternalGetInSession = { String path, Map q, String session, int t = 30 ->
+            sessionGets << [path: path, session: session]
+            return hubGet.call(path, q)
         }
     }
 
@@ -107,25 +118,20 @@ class ToolBackupSpec extends ToolSpecBase {
         r.schedule.localBackupFrequency == 1
     }
 
-    @spock.lang.Unroll
-    def "the cloud list says which backups are this hub's own (#label)"() {
-        given: 'the list holds every hub on the account, two with the same name'
+    def "the cloud list passes on what the hub says about each backup"() {
+        given: 'the list holds every hub on the account'
+        def entry = [path: 'a/uid-1_x', createTime: '2026-06-02', createTimeOrig: '2026-06-02T00:00:00+0000', hubVersion: '2.5.3.161', hubName: 'Home', hubUID: 'uid-1',
+                     hasZigbee: false, hasZWave: true, hasFiles: true, thisHub: true]
+        def other = [path: 'a/uid-2_x', hubName: 'Home', hubUID: 'uid-2', thisHub: false]
         hubGet.register('/hub2/cloudBackups') { params ->
-            '{"backups":[{"path":"a/uid-1_x","hubName":"Home","hubUID":"uid-1"},{"path":"a/uid-2_x","hubName":"Home","hubUID":"uid-2"},{"path":"a/old","hubName":"Home"}]}'
+            groovy.json.JsonOutput.toJson([backups: [entry + [fileSize: '24 MB'], other + [fileSize: '2 MB']]])
         }
-        hubGet.register('/hub2/hubData') { params -> hubData }
 
         when:
         def r = script.toolListItemBackups([scope: 'hub_cloud'])
 
         then:
-        r.hubCloudBackups.collect { it.path } == ['a/uid-1_x', 'a/uid-2_x', 'a/old']
-        r.hubCloudBackups.collect { it.containsKey('thisHub') ? it.thisHub : 'absent' } == expected
-
-        where:
-        label             | hubData              || expected
-        'hub id known'    | '{"hubId":"uid-1"}'  || [true, false, 'absent']
-        'hub id unknown'  | '{}'                 || ['absent', 'absent', 'absent']
+        r.hubCloudBackups == [entry + [size: '24 MB'], other + [size: '2 MB']]
     }
 
     def "scope=all returns the source section AND both hub-DB sections AND the schedule"() {
@@ -527,8 +533,9 @@ class ToolBackupSpec extends ToolSpecBase {
         r.parts == [database: true, zigbee: false]
     }
 
-    def "a failed cloud backup returns the hub's message and passes on no part flags"() {
+    def "a failed cloud backup returns the hub's message and the one it stored, and passes on no part flags"() {
         given: 'flags that all read done, left over from the backup before'
+        hubGet.register('/hub2/backup/json') { params -> '{"hasCloudBackupEntitlements":true,"backupPassword":"s3cret","lastCloudBackupMessage":"Cloud is unreachable, skipping cloud backup"}' }
         hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_FAIL }
 
         when:
@@ -538,7 +545,9 @@ class ToolBackupSpec extends ToolSpecBase {
         r.success == false
         r.error.startsWith("We couldn't create your backup")
         r.note.contains("hub_list_backups(scope='hub_cloud')")
-        r.note.contains('subscription')
+        r.lastCloudBackupMessage == 'Cloud is unreachable, skipping cloud backup'
+        !r.toString().contains('s3cret')
+        !r.containsKey('hasCloudBackupEntitlements')
         !r.containsKey('parts')
         !r.containsKey('partial')
         script._writeOutcome(r).outcome == 'failed'
@@ -582,30 +591,33 @@ class ToolBackupSpec extends ToolSpecBase {
         warnings == ['cloud backup failed: The hub did not report success.']
     }
 
-    def "cloud=true on a hub without the cloud backup subscription is refused before anything is sent"() {
+    def "cloud=true on a hub without the cloud backup subscription returns the hub's own refusal"() {
         given:
         hubGet.register('/hub2/backup/json') { params -> '{"hasCloudBackupEntitlements":false}' }
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> '{"status":false,"message":"Cloud backup is not available on this hub."}' }
 
         when:
         def r = script.toolCreateHubBackup([cloud: true, confirm: true])
 
         then:
         r.success == false
-        r.error.contains('hasCloudBackupEntitlements')
-        r.note.contains('Nothing was sent')
-        !hubGet.calls.any { it.path == '/hub/cloud/triggerBackupWithStatus' }
+        r.error == 'Cloud backup is not available on this hub.'
+        r.hasCloudBackupEntitlements == false
+        r.note.contains('no cloud backup subscription')
     }
 
-    def "cloud=true still sends the backup when the subscription read fails"() {
+    def "a failed cloud backup keeps the hub's message when the stored one cannot be read"() {
         given:
         hubGet.register('/hub2/backup/json') { params -> throw new RuntimeException('HTTP 500') }
-        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_OK }
+        hubGet.register('/hub/cloud/triggerBackupWithStatus') { params -> CLOUD_FAIL }
 
         when:
         def r = script.toolCreateHubBackup([cloud: true, confirm: true])
 
         then:
-        r.success == true
+        r.success == false
+        r.error.startsWith("We couldn't create your backup")
+        !r.containsKey('lastCloudBackupMessage')
     }
 
     def "a cloud backup request with no answer is reported as unknown, not as a failure to retry"() {
@@ -747,7 +759,9 @@ class ToolBackupSpec extends ToolSpecBase {
         r.success == true
         r.type == 'hub-full'
         r.location == 'hub_local'
-        r.restored == [database: true, zigbee: true, zwave: false, files: true]
+        r.hubAnswer == new JsonSlurper().parseText(RESTORED)
+        r.backup == FULL_HELD + [localBackupName: 'full_x.tar.gz']
+        !r.containsKey('restored')
         restoreQuery('/hub2/inspectSavedFullLocalBackup') == [fileName: 'full_x.tar.gz']
         restoreQuery('/hub2/restoreFullLocalBackup').findAll { it.key != 't' } ==
             [fileName: 'full_x.tar.gz', restoreZb: true, restoreZw: false, restoreFiles: true, deleteExistingFiles: false, suppressZWaveFirmwareMismatchHubNewer: false]
@@ -758,6 +772,7 @@ class ToolBackupSpec extends ToolSpecBase {
     def "a full local backup the hub cannot check is not restored: #label"() {
         given:
         stubFullRestore()
+        if (!listed) hubGet.register('/hub2/localBackups') { params -> '[]' }
         hubGet.register('/hub2/inspectSavedFullLocalBackup') { params -> answer.call() }
 
         when:
@@ -766,15 +781,16 @@ class ToolBackupSpec extends ToolSpecBase {
         then:
         r.success == false
         r.error == error
-        r.note.startsWith('Nothing was restored.')
-        r.note.contains("hub_list_backups(scope='hub_local')")
+        r.note == "Nothing was restored. ${advice}"
         !hubGet.calls.any { it.path == '/hub2/restoreFullLocalBackup' }
 
         where:
-        label            | answer                                                                                                    | error
-        "the hub's no"   | { '{"success":false,"message":"The selected full local backup is no longer available."}' }               | 'The selected full local backup is no longer available.'
-        'an HTTP error'  | { throw new support.HubHttpException(500, 'Server Error', [message: 'archive unreadable']) }             | 'archive unreadable'
-        'an HTML page'   | { '<html>login</html>' }                                                                                  | 'The hub did not check the saved backup.'
+        label            | listed | answer                                                                                                    | error                                                     | advice
+        "the hub's no"   | false  | { '{"success":false,"message":"The selected full local backup is no longer available."}' }               | 'The selected full local backup is no longer available.' | "The hub's list does not show this backup: see hub_list_backups(scope='hub_local')."
+        'it is busy'     | true   | { '{"success":false,"message":"Backup or restore is already in progress."}' }                            | 'Backup or restore is already in progress.'              | "Retry once the cause in the hub's message is gone."
+        'no answer'      | true   | { throw new SocketTimeoutException('Read timed out') }                                                    | 'Read timed out'                                          | 'The hub may still be reading the backup: wait a few minutes before retrying.'
+        'an HTTP error'  | true   | { throw new support.HubHttpException(500, 'Server Error', [message: 'archive unreadable']) }             | 'archive unreadable'                                      | "Retry once the cause in the hub's message is gone."
+        'an HTML page'   | true   | { '<html>login</html>' }                                                                                  | 'The hub did not check the saved backup.'                 | "Retry once the cause in the hub's message is gone."
     }
 
     // The hub replaces the database before it finds a part missing, so these never reach a restore.
@@ -782,7 +798,8 @@ class ToolBackupSpec extends ToolSpecBase {
     def "a part the #source backup does not hold is refused before the restore: #option"() {
         given:
         boolean has = held
-        def zwave = [zWaveDetails: [hasZWave: has, zWaveBackupFormat: null, sameHub: true, activeZWaveFormat: 'zipgateway-v1']]
+        def zwave = [zWaveDetails: [hasZWave: has, zWaveBackupFormat: has ? 'zwave-js-v1' : null, sameHub: true, activeZWaveFormat: 'zwave-js-v1']]
+        hubGet.register('/hub2/cloudBackups') { params -> groovy.json.JsonOutput.toJson([backups: [[path: 'cloud/abc.lzf', hasZigbee: has]]]) }
         def full = FULL_HELD + [hasZigbee: has, hasFiles: has] + zwave
         stubFullRestore(full)
         postReplies['/hub2/prepareCloudRestore'] = { PREPARED + zwave + [fileManagerDetails: [hasFiles: has]] }
@@ -796,7 +813,7 @@ class ToolBackupSpec extends ToolSpecBase {
 
         then:
         r.success == held
-        held || r.error == "The hub says this backup does not hold: ${part}."
+        held || r.error == "The hub does not report this backup as holding: ${part}."
         held || r.note == 'Nothing was restored. Retry without the option the error names.'
         hubGet.calls.any { it.path == endpoint } == held
 
@@ -807,7 +824,39 @@ class ToolBackupSpec extends ToolSpecBase {
              ['cloud', [scope: 'hub_cloud', path: 'cloud/abc.lzf'], '/hub2/restoreCloudBackup']],
             [['restoreZigbee', 'Zigbee data (restoreZigbee)'], ['restoreZwave', 'Z-Wave data (restoreZwave)'], ['restoreFiles', 'File Manager files (restoreFiles)']],
             [true, false]
-        ].combinations().findAll { !(it[0][0] == 'cloud' && it[1][0] == 'restoreZigbee' && !it[2]) }   // the cloud check has no Zigbee field
+        ].combinations()
+    }
+
+    // The hub leaves such Z-Wave data out and still answers success, so only the check can tell.
+    @spock.lang.Unroll
+    def "Z-Wave data this hub's page would leave out is refused before a #source restore: #label"() {
+        given:
+        def zwave = [zWaveDetails: [hasZWave: true, zWaveBackupFormat: had, sameHub: same, activeZWaveFormat: runs]]
+        stubFullRestore(FULL_HELD + zwave)
+        postReplies['/hub2/prepareCloudRestore'] = { PREPARED + zwave }
+        hubGet.register('/hub2/restoreCloudBackup') { params -> RESTORED }
+
+        when:
+        def r = script.toolRestoreItemBackup(args + [confirm: true, fullRestore: [restoreZwave: true]])
+
+        then:
+        r.success == (reason == null)
+        reason == null || (r.error.contains(reason) && r.error.contains("backup: ${had}, this hub: ${runs}") && r.note.startsWith('Nothing was restored.'))
+        hubGet.calls.any { it.path == endpoint } == (reason == null)
+
+        where:
+        source  | label                            | had             | same  | runs            || reason
+        'saved' | 'Z-Wave JS on another hub'       | 'zwave-js-v1'   | false | 'zwave-js-v1'   || null
+        'saved' | "another hub's, on ZIP Gateway"  | 'zwave-js-v1'   | false | 'zipgateway-v1' || 'from another hub'
+        'saved' | "another hub's, both on ZIP"     | 'zipgateway-v1' | false | 'zipgateway-v1' || 'from another hub'
+        'saved' | 'a different format'             | 'zipgateway-v1' | true  | 'zwave-js-v1'   || 'different Z-Wave software'
+        'saved' | 'an unnamed format'              | null            | true  | 'zwave-js-v1'   || 'does not name both'
+        'saved' | 'legacy data'                    | 'serialapi-v1'  | true  | 'serialapi-v1'  || 'legacy Z-Wave data'
+        'cloud' | 'legacy data'                    | 'serialapi-v1'  | true  | 'serialapi-v1'  || null
+        'cloud' | 'a different format'             | 'zwave-js-v1'   | true  | 'zipgateway-v1' || 'different Z-Wave software'
+
+        args = source == 'cloud' ? [scope: 'hub_cloud', path: 'cloud/abc.lzf'] : [scope: 'hub_local', fileName: 'full_x.tar.gz']
+        endpoint = source == 'cloud' ? '/hub2/restoreCloudBackup' : '/hub2/restoreFullLocalBackup'
     }
 
     @spock.lang.Unroll
@@ -986,6 +1035,8 @@ class ToolBackupSpec extends ToolSpecBase {
     def "scope=hub_cloud prepares the backup, then restores it with the hub's token and the fullRestore choices"() {
         given:
         enableWrite()
+        def entry = [path: 'cloud/abc.lzf', hasZigbee: true, thisHub: true]
+        hubGet.register('/hub2/cloudBackups') { params -> groovy.json.JsonOutput.toJson([backups: [entry]]) }
         hubGet.register('/hub2/restoreCloudBackup') { params -> RESTORED }
 
         when:
@@ -995,8 +1046,14 @@ class ToolBackupSpec extends ToolSpecBase {
         r.success == true
         r.type == 'hub-db'
         r.location == 'hub_cloud'
-        r.restored == [database: true, zigbee: opts != null, zwave: opts != null, files: opts != null]
-        posts*.subMap(['path', 'body', 'query']) == [[path: '/hub2/prepareCloudRestore', body: null, query: [fileName: 'cloud/abc.lzf']]]
+        r.hubAnswer == new JsonSlurper().parseText(RESTORED)
+        r.backup == PREPARED.findAll { it.key != 'restoreToken' }
+        r.listedBackup == entry
+        !r.toString().contains('tok-1')
+
+        and: 'the hub downloads the whole backup to prepare it, and keeps it for the session that asked'
+        posts == [[path: '/hub2/prepareCloudRestore', query: [fileName: 'cloud/abc.lzf'], session: null, timeout: 300]]
+        sessionGets == [[path: '/hub2/restoreCloudBackup', session: 'HUBSESSION=prep-1']]
         restoreQuery('/hub2/restoreCloudBackup').findAll { it.key != 't' } ==
             [fileName: 'cloud/abc.lzf', restorePassword: '', restoreToken: 'tok-1', restoreZb: opts != null, restoreZw: opts != null, restoreFiles: opts != null,
              deleteExistingFiles: opts != null, suppressZWaveFirmwareMismatchHubNewer: opts != null]
@@ -1017,7 +1074,9 @@ class ToolBackupSpec extends ToolSpecBase {
         then: 'a protected backup without a password is refused, and its prepared restore dropped'
         r.success == (sent != null)
         restoreQuery('/hub2/restoreCloudBackup')?.restorePassword == sent
-        posts.findAll { it.path == '/hub2/discardPreparedCloudRestore' }*.query == (sent == null ? [[restoreToken: 'tok-1']] : [])
+        posts.findAll { it.path == '/hub2/discardPreparedCloudRestore' }*.subMap(['query', 'session']) ==
+            (sent == null ? [[query: [restoreToken: 'tok-1'], session: 'HUBSESSION=prep-1']] : [])
+        !r.toString().contains('tok-1')
         sent != null || (r.error == 'This cloud backup is password-protected.' && r.note == 'Nothing was restored. Retry with cloudBackupPassword.')
 
         where:
@@ -1034,23 +1093,25 @@ class ToolBackupSpec extends ToolSpecBase {
         postReplies['/hub2/prepareCloudRestore'] = reply
 
         when:
-        def r = script.toolRestoreItemBackup([scope: 'hub_cloud', path: 'cloud/nope', confirm: true])
+        def r = script.toolRestoreItemBackup([scope: 'hub_cloud', path: path, confirm: true])
 
         then:
         r.success == false
         r.error == error
-        r.note == "Nothing was restored. Check the path with hub_list_backups(scope='hub_cloud')."
-        !r.containsKey('restored')
+        r.note == "Nothing was restored. ${advice}"
         script._writeOutcome(r).outcome == 'failed'
         posts*.path == ['/hub2/prepareCloudRestore']
         !hubGet.calls.any { it.path == '/hub2/restoreCloudBackup' }
 
         where:
-        label             | reply                                                                                                        | error
-        'an unknown path' | { [success: false, message: 'Could not determine the size of the selected cloud backup.'] }                  | 'Could not determine the size of the selected cloud backup.'
-        'an HTTP error'   | { throw new support.HubHttpException(500, 'Server Error', [message: 'cloud down']) }                         | 'cloud down'
-        'no token'        | { [success: true, message: null, passwordProtected: false] }                                                 | 'The hub did not check the cloud backup.'
-        'an empty answer' | { null }                                                                                                     | 'The hub did not check the cloud backup.'
+        label             | path            | reply                                                                                       | error                                                         | advice
+        'an unknown path' | 'cloud/nope'    | { [success: false, message: 'Could not determine the size of the selected cloud backup.'] } | 'Could not determine the size of the selected cloud backup.' | "The hub's list does not show this backup: see hub_list_backups(scope='hub_cloud')."
+        'a slow download' | 'cloud/abc.lzf' | { throw new SocketTimeoutException('Read timed out') }                                      | 'Read timed out'                                              | 'The hub may still be reading the backup: wait a few minutes before retrying.'
+        'a busy hub'      | 'cloud/abc.lzf' | { [success: false, message: 'Backup or restore is already in progress.'] }                  | 'Backup or restore is already in progress.'                   | "Retry once the cause in the hub's message is gone."
+        'no entitlement'  | 'cloud/abc.lzf' | { [success: false, message: 'This hub does not have cloud restore entitlements.'] }         | 'This hub does not have cloud restore entitlements.'          | "Retry once the cause in the hub's message is gone."
+        'an HTTP error'   | 'cloud/abc.lzf' | { throw new support.HubHttpException(500, 'Server Error', [message: 'cloud down']) }        | 'cloud down'                                                  | "Retry once the cause in the hub's message is gone."
+        'no token'        | 'cloud/abc.lzf' | { [success: true, message: null, passwordProtected: false] }                                | 'The hub did not check the cloud backup.'                     | "Retry once the cause in the hub's message is gone."
+        'an empty answer' | 'cloud/abc.lzf' | { null }                                                                                    | 'The hub did not check the cloud backup.'                     | "Retry once the cause in the hub's message is gone."
     }
 
     def "a prepared cloud restore the hub will not drop does not hide why it was refused"() {
@@ -1482,12 +1543,36 @@ class ToolBackupSpec extends ToolSpecBase {
         true  | true       || 150
     }
 
+    private static final String ALERTS = '{"alertItems":[{"key":"OTHER","message":"x"},{"key":"FULL_LOCAL_BACKUP_FAILED","message":"Not enough free space: 60 MB required, 12 MB available."}]}'
+
+    @spock.lang.Unroll
+    def "a full backup that ends in #label #shows the hub's alert"() {
+        given: 'the alert may be left from an earlier failure, and a backup nobody heard back from may still be running'
+        settingsMap.enableWrite = true
+        postReplies['/hub2/createLocalBackup'] = { throw failure }
+        hubGet.register('/hub/alertsJson') { params -> ALERTS }
+
+        when:
+        def r = script.toolCreateHubBackup([confirm: true, full: true])
+
+        then:
+        r.outcome == 'unknown'
+        (r.hubAlert != null) == (shows == 'returns')
+
+        where:
+        label         | failure                                                                     | shows
+        'an HTTP 500' | new support.HubHttpException(500, 'Server Error', [message: 'disk broke'])  | 'returns'
+        'no answer'   | new SocketTimeoutException('Read timed out')                                | 'leaves out'
+    }
+
     @spock.lang.Unroll
     def "a backup the hub refuses gives the hub's reason and leaves the gate unstamped: #label"() {
         given:
         settingsMap.enableWrite = true
         stateMap.remove('lastBackupTimestamp')
         postReplies['/hub2/createLocalBackup'] = reply
+        hubGet.register('/hub/backup/statusJson') { params -> groovy.json.JsonOutput.toJson([backupInProgress: false, cloudBackupInProgress: error.contains('in progress')]) }
+        hubGet.register('/hub/alertsJson') { params -> ALERTS }
         def logged = []
         script.metaClass.mcpLog = { String level, String component, String message, String ruleId = null, Map extra = null -> if (level == 'error') logged << message }
         script.metaClass.mcpLogError = { String component, String message, Throwable t -> logged << message + ': ' + t.message }
@@ -1500,7 +1585,9 @@ class ToolBackupSpec extends ToolSpecBase {
         !r.containsKey('outcome')
         r.error == error
         r.note.startsWith('Nothing was backed up')
-        r.note.contains('without full') == (args.full == true)
+        r.note.contains('Without full') == (args.full == true)
+        r.note.contains('when the hub is free') == error.contains('in progress')
+        r.hubAlert == (args.full && !error.contains('in progress') ? 'Not enough free space: 60 MB required, 12 MB available.' : null)
         r.scheduleUpdated == (args.schedule != null)
         script._writeOutcome(r).outcome == (args.schedule ? 'partial' : 'failed')
         stateMap.lastBackupTimestamp == null
@@ -1513,6 +1600,8 @@ class ToolBackupSpec extends ToolSpecBase {
         'another one is running'       | [:]                             | { [success: false, message: 'Backup or restore is already in progress. Please wait and try again.'] }             | 'Backup or restore is already in progress. Please wait and try again.'
         'no subscription'              | [full: true]                    | { [success: false, message: 'Full local backup is not available on this hub.'] }                                  | 'Full local backup is not available on this hub.'
         'after the schedule was saved' | [schedule: [hour: 3]]           | { [success: false, message: 'Backup or restore is already in progress. Please wait and try again.'] }             | 'Backup or restore is already in progress. Please wait and try again.'
+        'a full one while it is busy'  | [full: true]                    | { [success: false, message: 'Backup or restore is already in progress. Please wait and try again.'] }             | 'Backup or restore is already in progress. Please wait and try again.'
+        'a full one it cannot write'   | [full: true]                    | { [success: false, message: "We couldn't create your backup. Please try again."] }                                | "We couldn't create your backup. Please try again."
         'no reason'                    | [:]                             | { [success: false, message: null] }                                                                                | 'The hub did not report success.'
         'an HTTP 403'                  | [:]                             | { throw new support.HubHttpException(403, 'Forbidden', [message: 'not allowed']) }                                 | 'The hub refused the backup: not allowed'
         'a 403 after a saved schedule' | [full: true, schedule: [hour: 3]] | { throw new support.HubHttpException(403, 'Forbidden', [message: 'not allowed']) }                              | 'The hub refused the backup: not allowed'
@@ -1535,6 +1624,7 @@ class ToolBackupSpec extends ToolSpecBase {
         script._writeOutcome(r).outcome == 'unknown'
         r.note.contains("hub_list_backups(scope='hub_local')")
         r.note.contains('before retrying')
+        r.note.contains('only once its size stops changing')
         stateMap.lastBackupTimestamp == null
 
         where:

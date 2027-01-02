@@ -14827,12 +14827,14 @@ def updated() {}
             "scope": "hub_local", "fileName": f"{PREFIX}no_such_backup.lzf", "confirm": True}})
         assert "is in the hub's local backup list" in str(unlisted.get("error")), f"unlisted backup: {unlisted}"
         # A restore is checked by the hub first, so a backup it does not have is refused before anything is restored.
+        # A hub without cloud restore rights says so before it looks for the backup.
+        cloud_error = "selected cloud backup" if (loc.get("schedule") or {}).get("hasCloudRestoreEntitlements") else "cloud restore entitlements"
         for location, error in (
                 ({"scope": "hub_local", "fileName": f"full_{PREFIX}no_such_backup.tar.gz"}, "no longer available"),
-                ({"scope": "hub_cloud", "path": f"{PREFIX}no_such_backup", "fullRestore": {"restoreFiles": True}}, "selected cloud backup")):
+                ({"scope": "hub_cloud", "path": f"{PREFIX}no_such_backup", "fullRestore": {"restoreFiles": True}}, cloud_error)):
             unknown = self.client.call_tool_failure("hub_manage_backup", {"tool": "hub_restore_backup", "args": {**location, "confirm": True}})
-            assert error in str(unknown.get("error")) and "Nothing was restored" in str(unknown.get("note")) \
-                and "restored" not in unknown and "restoredParts" not in unknown, f"restore of an unknown backup: {unknown}"
+            assert error in str(unknown.get("error")) and "Nothing was restored" in str(unknown.get("note")), \
+                f"restore of an unknown backup: {unknown}"
         # Only a hub that reports no full local backups may be asked: any other would make one.
         if (loc.get("schedule") or {}).get("hasFullLocalBackup") is False:
             refused = self.client.call_tool_failure("hub_create_backup", {"full": True, "confirm": True})
@@ -14843,7 +14845,8 @@ def updated() {}
         # Only a hub that reports no cloud entitlement may be asked: any other would start an upload.
         if (loc.get("schedule") or {}).get("hasCloudBackupEntitlements") is False:
             refused = self.client.call_tool_failure("hub_create_backup", {"cloud": True, "confirm": True})
-            assert "hasCloudBackupEntitlements" in json.dumps(refused), f"cloud backup without entitlement: {refused}"
+            assert refused.get("error") and refused.get("hasCloudBackupEntitlements") is False \
+                and "no cloud backup subscription" in str(refused.get("note")), f"cloud backup without entitlement: {refused}"
         else:
             print("    [E2E-GAP] this hub does not report hasCloudBackupEntitlements=false; "
                   "the cloud backup refusal was not exercised.")

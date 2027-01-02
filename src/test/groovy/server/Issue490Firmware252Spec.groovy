@@ -1541,8 +1541,7 @@ class Issue490Firmware252Spec extends ToolSpecBase {
     def "a 24 MB cloud backup's database part is judged by the local database backups (#label)"() {
         given: 'a cloud backup that is mostly File Manager files, as on a C-7 whose database part was 1.8 MB'
         backupStubs()
-        hubGet.register('/hub2/cloudBackups') { p -> '{"backups":[{"path":"cloud/abc","fileSize":"24 MB","hubUID":"hub-1"}]}' }
-        hubGet.register('/hub2/hubData') { p -> """{"hubId":"${hubId}"}""".toString() }
+        hubGet.register('/hub2/cloudBackups') { p -> """{"backups":[{"path":"cloud/abc","fileSize":"24 MB","thisHub":${hubId == 'hub-1'}}]}""".toString() }
         hubGet.register('/hub2/localBackups') { p -> local }
         script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map form = null, int t = 300 -> [status: 200, bytes: '-- H2 0.5/B -- \nDATA'.getBytes('UTF-8')] }
         script.metaClass.uploadHubFile = { String name, byte[] bytes -> null }
@@ -1568,7 +1567,6 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         given:
         hubGet.register('/hub2/cloudBackups') { p -> listBody }
         hubGet.register('/hub2/localBackups') { p -> '[{"name":"a.lzf","fileSize":"2 MB"}]' }
-        hubGet.register('/hub2/hubData') { p -> '{"hubId":"hub-1"}' }
         def downloads = []
         script.metaClass.hubInternalBytes = { String m, String path, Map q = null, Map form = null, int t = 300 -> downloads << path; [status: 200, bytes: ([0x1f, 0x8b, 8, 0] as byte[])] }
 
@@ -1582,10 +1580,10 @@ class Issue490Firmware252Spec extends ToolSpecBase {
 
         where:
         label                                | part       | listBody                                                                  | expected
-        'a large backup, for the files part' | 'files'    | '{"backups":[{"path":"cloud/abc","fileSize":"40 MB","hubUID":"hub-1"}]}'  | '16 MB'
-        'no size, for the files part'        | 'files'    | '{"backups":[{"path":"cloud/abc","hubUID":"hub-1"}]}'                     | 'no size'
+        'a large backup, for the files part' | 'files'    | '{"backups":[{"path":"cloud/abc","fileSize":"40 MB","thisHub":true}]}'  | '16 MB'
+        'no size, for the files part'        | 'files'    | '{"backups":[{"path":"cloud/abc","thisHub":true}]}'                     | 'no size'
         'its own reason for no list'         | 'files'    | '{"message":"Cloud is unreachable."}'                                     | "could not be read (Cloud is unreachable.), so the size of 'cloud/abc' is unknown and it was not downloaded."
-        'no size, for the database part'     | 'database' | '{"backups":[{"path":"cloud/abc","hubUID":"hub-1"}]}'                     | 'no size'
+        'no size, for the database part'     | 'database' | '{"backups":[{"path":"cloud/abc","thisHub":true}]}'                     | 'no size'
     }
 
     def "cloudDownload refuses to combine with other backup settings"() {
@@ -1601,8 +1599,9 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         given:
         enableWrite()
         def up = [:]
+        def held = [hasZigbee: false, hasFiles: true, zWaveDetails: [hasZWave: true, zWaveBackupFormat: 'zwave-js-v1', sameHub: true, activeZWaveFormat: 'zwave-js-v1']]
         script.metaClass._fetchBytesFromUrl = { String url, long cap -> ([0x1f, 0x8b, 8, 0] as byte[]) }
-        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> up.path = path; up.fileName = fileName; [success: true] }
+        script.metaClass._postMultipartBackup = { String path, String field, String fileName, byte[] bytes -> up.path = path; up.fileName = fileName; [success: true, backup: held] }
         def sent = null
         hubGet.register('/hub2/restoreFullLocalBackup') { p -> sent = p; '{"success":true}' }
 
@@ -1614,7 +1613,8 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         r.success == true
         r.type == 'hub-full'
         up == [path: '/hub2/uploadFullLocalBackup', fileName: 'full_backup.tar.gz']
-        r.restored == [database: true, zigbee: false, zwave: true, files: true]
+        r.hubAnswer == [success: true]
+        r.backup == held
 
         and: 'no fileName, which would restore a backup saved on the hub instead'
         sent.findAll { it.key != 't' } == [suppressZWaveFirmwareMismatchHubNewer: false, restoreZb: false, restoreZw: true, restoreFiles: true, deleteExistingFiles: false]
@@ -2447,7 +2447,10 @@ class Issue490Firmware252Spec extends ToolSpecBase {
         ][route]
         hubGet.register(restorePath) { p -> reply.call() }
         hubGet.register('/hub2/inspectSavedFullLocalBackup') { p -> '{"success":true,"message":null,"backup":{"type":"fullLocal"}}' }
-        script.metaClass.hubInternalPostJson = { String path, String body, int t = 420, boolean r = false, Map q = null -> [success: true, message: null, restoreToken: 'tok', passwordProtected: false] }
+        script.metaClass.hubInternalPostInSession = { String path, Map q, String session = null, int t = 30 ->
+            [status: 200, data: '{"success":true,"message":null,"restoreToken":"tok","passwordProtected":false}', setCookie: 'HUBSESSION=s1']
+        }
+        script.metaClass.hubInternalGetInSession = { String path, Map q, String session, int t = 30 -> hubGet.call(path, q) }
 
         when:
         def r = script.toolRestoreItemBackup(route == 'a full local backup' ? [scope: 'hub_local', fileName: 'full.tar.gz', confirm: true] :
