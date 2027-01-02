@@ -48,8 +48,8 @@ name: Hub E2E (test hub)
 # gate is re-posted pending on the new head. Removing it runs the full suite if a full-run label
 # remains. Two LIVE-label backstops in the e2e job cover what the frozen event payload can't: the gate
 # step bails out before booking the hub (also when no full-run label is left), and the gate-status
-# step re-checks e2e:skip before posting, so a manual re-run or an isolated-group run that outlives the
-# label add can never post success over the skip. Both are INLINE (not a script) because the e2e job
+# step re-checks e2e:skip before posting and again after, so a manual re-run, an isolated-group run or a
+# dispatch that outlives the label add can never leave success over the skip. Both are INLINE (not a script) because the e2e job
 # checks out the PR HEAD, which may predate this flow. workflow_dispatch ignores the labels.
 # ===================================================================================
 
@@ -112,6 +112,9 @@ permissions:
   # "Full e2e (runs with label)" (pending without a full run, success/failure after one). Without it
   # the POST 403s ("Resource not accessible by integration") and the gate can never report.
   statuses: write
+  # A dispatch with pr_number reads the PR, its labels and its fast-CI runs before it posts on the PR head.
+  actions: read
+  pull-requests: read
 
 # New-commit-cancel, per branch: a fresh push / reopen / dispatch (and the FIRST full-run label, per
 # the group note below) on a branch cancels the older
@@ -856,7 +859,8 @@ jobs:
               echo "::error::pr_number must be numeric"; exit 1
             fi
             REPO=$(gh api "repos/$DEFAULT_REPO/pulls/$PR_INPUT" --jq '.head.repo.full_name')
-            SHA=$(gh api "repos/$DEFAULT_REPO/pulls/$PR_INPUT" --jq '.head.sha')
+            # The commit checked out above, not the PR's head now: a push since then must not get this suite's result.
+            SHA=$(git rev-parse HEAD)
           else
             REPO="$DEFAULT_REPO"; SHA="$DEFAULT_SHA"
           fi
@@ -878,6 +882,7 @@ jobs:
           # takes -- the dev-tool validation step below builds the identical URL on-hub.
           echo "PR_RAW_BASE=https://raw.githubusercontent.com/$DEFAULT_REPO" >> "$GITHUB_ENV"
           echo "PR_HEAD_SHA_RESOLVED=$SHA" >> "$GITHUB_ENV"
+          echo "PR_HEAD_REPO_RESOLVED=$REPO" >> "$GITHUB_ENV"
           echo "::notice::importUrl deploy source: $URL"
 
       # The watchdog is NOT deployed by e2e: e2e never writes to the watchdog app, it only drives the
@@ -1015,16 +1020,61 @@ jobs:
         if: always() && !cancelled()
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_INPUT: ${{ inputs.pr_number }}
+          SKIP_INSTALL: ${{ inputs.skip_install }}
+          # A branch name may hold shell characters ($USER), so it is compared from the environment, never expanded.
+          DISPATCH_REF: ${{ github.ref_name }}
         run: |
           SHA="${{ github.event.pull_request.head.sha }}"
-          [ -z "$SHA" ] && SHA="${{ github.sha }}"
+          PR="${{ github.event.pull_request.number }}"
           AVAIL="${{ steps.gate.outputs.available }}"
           LANE="${{ steps.gate.outputs.lane }}"
-          PR="${{ github.event.pull_request.number }}"
+          if [ -z "$PR" ] && [ -n "${PR_INPUT:-}" ]; then
+            if ! printf '%s' "$PR_INPUT" | grep -qE '^[0-9]+$'; then
+              echo "::error::pr_number must be numeric; gate status not posted."; exit 1
+            fi
+            # Only a full run that installed the PR head speaks for the PR, on the head that install resolved.
+            # A skip_install or one-off dispatch tested other code or fewer tests: it posts on its own commit.
+            # A fork PR's head keeps the fork-scan verdict: a dispatch skips that scan, so it must not replace it.
+            if [ "$LANE" = "full" ] && [ "${SKIP_INSTALL:-}" != "true" ] && [ "${PR_HEAD_REPO_RESOLVED:-}" = "${{ github.repository }}" ]; then
+              PR="$PR_INPUT"
+              SHA="${PR_HEAD_SHA_RESOLVED:-}"
+              if ! printf '%s' "$SHA" | grep -qE '^[0-9a-f]{40}$'; then
+                echo "::error::the install resolved no head of PR $PR; gate status not posted."; exit 1
+              fi
+              # It must run from the PR's own branch, where an e2e:skip label cancels it as it does the PR's own run,
+              # and that head's fast CI must have passed, since a dispatch skips the Fast CI prerequisites job.
+              PR_JSON="$(mktemp)"; EVENT_FILE="$(mktemp)"; FAST_OUT="$(mktemp)"; WHY=""
+              if ! gh api "repos/${{ github.repository }}/pulls/$PR" > "$PR_JSON"; then
+                WHY="PR $PR could not be read"
+              elif [ "$(jq -r '.head.ref' "$PR_JSON")" != "$DISPATCH_REF" ]; then
+                WHY="this dispatch did not run from the branch of PR $PR"
+              elif ! { jq "{pull_request: (.head.sha = \"$SHA\")}" "$PR_JSON" > "$EVENT_FILE" \
+                       && GITHUB_EVENT_PATH="$EVENT_FILE" GITHUB_OUTPUT="$FAST_OUT" ruby .github/scripts/ephemeral_fast_ci.rb \
+                       && grep -qx 'result=ready' "$FAST_OUT"; }; then
+                WHY="fast CI has not passed on the head of PR $PR (or could not be read)"
+              fi
+              if [ -n "$WHY" ]; then
+                echo "::notice::$WHY; this dispatch does not speak for the PR."
+                PR=""; SHA=""
+              fi
+            else
+              echo "::notice::this dispatch did not run the full suite on a same-repo head of PR $PR_INPUT; it does not speak for the PR."
+            fi
+            # Its status goes on the dispatched commit, unless that commit is (or may be) the PR's head, whose gate it must not replace.
+            if [ -z "$PR" ]; then
+              HEAD_NOW="$(gh api "repos/${{ github.repository }}/pulls/$PR_INPUT" --jq '.head.sha')" || HEAD_NOW=""
+              if [ -z "$HEAD_NOW" ] || [ "$HEAD_NOW" = "${{ github.sha }}" ] || [ "${PR_HEAD_SHA_RESOLVED:-}" = "${{ github.sha }}" ]; then
+                echo "::notice::the dispatched commit is, or may be, the head of PR $PR_INPUT; gate status not posted."
+                exit 0
+              fi
+            fi
+          fi
+          [ -z "$SHA" ] && SHA="${{ github.sha }}"
           SKIPPED=false; LABELS_OK=true
           if [ "$LANE" = "skipped" ]; then
             SKIPPED=true
-          elif [ -n "$PR" ]; then   # dispatch has no PR -> the label can't apply
+          elif [ -n "$PR" ]; then   # a dispatch without pr_number has no PR -> the label can't apply
             LABELS_OK=false
             for attempt in 1 2 3; do
               if live_labels="$(gh api "repos/${{ github.repository }}/pulls/$PR" --jq '.labels[].name' 2>/dev/null | tr '\n' ' ')"; then
@@ -1077,6 +1127,36 @@ jobs:
             echo "::warning::Gate status POST attempt ${attempt}/5 failed; retrying in 5s..."
             sleep 5
           done
+          # e2e:skip added after the label read above is read again now: its run may have posted pending first, and
+          # this result must not undo that hold. A failed read withholds the result, like the read above.
+          if [ "$STATE" != "pending" ] && [ -n "$PR" ]; then
+            after=""; READ_OK=false
+            for attempt in 1 2 3; do
+              if after="$(gh api "repos/${{ github.repository }}/pulls/$PR" --jq '.labels[].name' 2>/dev/null | tr '\n' ' ')"; then
+                READ_OK=true; break
+              fi
+              sleep 5
+            done
+            HOLD=""
+            if [ "$READ_OK" != "true" ]; then
+              HOLD="e2e result withheld: PR label read failed (could not rule out e2e:skip); re-run"
+            else
+              case " $after " in *" e2e:skip "*) HOLD="e2e disabled by the e2e:skip label; remove it to run" ;; esac
+            fi
+            if [ -n "$HOLD" ]; then
+              echo "::warning::$HOLD -- re-posting the gate PENDING."
+              for attempt in 1 2 3 4 5; do
+                if gh api -X POST "repos/${{ github.repository }}/statuses/$SHA" \
+                     -f state=pending -f context="Full e2e (runs with label)" -f description="$HOLD" >/dev/null; then
+                  break
+                fi
+                if [ "$attempt" = 5 ]; then
+                  echo "::error::Gate PENDING re-post failed after 5 attempts; the gate may show a result over e2e:skip."; exit 1
+                fi
+                sleep 5
+              done
+            fi
+          fi
 
       # Release the run's hold, purge every BAT_E2E_ fixture in one hub-local watchdog sweep, then any
       # unlabelled Basic Rule by its id. The PR's

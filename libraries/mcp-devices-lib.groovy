@@ -837,12 +837,13 @@ private Map _parseEventProducer(html) {
     if (!s) return null
     def m = s =~ /href=['"]\/(installedapp\/configure|device\/edit)\/(\d+)['"][^>]*>(.*?)<\/a>/
     if (m.find()) {
-        def entry = [name: m.group(3).trim()]
+        // An app's label can carry its live status as HTML (HSM's <span> "Intrusion Disarmed"); names read as text.
+        def entry = [name: stripAppConfigHtml(m.group(3))]
         if (m.group(1) == 'device/edit') entry.deviceId = m.group(2)
         else entry.appId = m.group(2) as Integer
         return entry
     }
-    def text = s.replaceAll(/<[^>]+>/, '').trim()
+    def text = stripAppConfigHtml(s)
     return text ? [name: text] : null
 }
 
@@ -857,11 +858,11 @@ private List _parseEventTriggered(html) {
         def item = li.group(1)
         def a = item =~ /href=['"]\/installedapp\/configure\/(\d+)['"][^>]*>(.*?)<\/a>\s*(?:\((\w+)\))?/
         if (a.find()) {
-            def entry = [name: a.group(2).trim(), appId: a.group(1) as Integer]
+            def entry = [name: stripAppConfigHtml(a.group(2)), appId: a.group(1) as Integer]
             if (a.group(3)) entry.handler = a.group(3)
             items << entry
         } else {
-            def text = item.replaceAll(/<[^>]+>/, '').trim()
+            def text = stripAppConfigHtml(item)
             if (text) items << [name: text]
         }
     }
@@ -878,7 +879,7 @@ private List _parseEventTriggered(html) {
 private Map _eventParty(Map p) {
     return { wrapped ->
         def m = (p.key ?: '').toString() =~ /^(APP|DEV)-(\d+)$/
-        Map entry = [name: p.label?.toString()?.replaceAll(/<[^>]+>/, '')?.trim() ?: p.key]
+        Map entry = [name: stripAppConfigHtml(p.label) ?: p.key]
         if (m.find()) {
             if (m.group(1) == 'DEV') entry.deviceId = m.group(2)
             else entry.appId = m.group(2) as Integer

@@ -15579,6 +15579,13 @@ def updated() {}
             r'{\\\"password\\\":\\\"fakeRv6\\\"} next74' "\n"
             '{"gateCode":"fakeRv7","wifiPassphrase":"fakeRvEight","mqttPass":"fakeRvNine","ledPin":"D2"} next75\n'
             "if (pin == 1234) next76\nlockCodes == null next77\n"
+            # One line per new case: a Groovy-map and a single-quoted setting row, a new credential name, a token
+            # after a scheme word inside another token, and a row that stays readable. Variants are in ToolGenerateBugReportSpec.
+            "[name:wifiPassword, type:password, value:fakeRow1x] next78\n"
+            "{'name': 'apiKey', 'value': 'fakeRow2x'} next79\n"
+            "wifiKey=fakeNk3x next80\n"
+            "Token abc=ABCDEFGHIJKLMNOP0123=Bearer fakeTok7abcdefghij1 next84\n"
+            "[name:switch, value:on] authMode=away next85\n"
             'lockCodes:{"1":{"name":"A","code":"fakeRv10"},"2":{"code":"fakeRv11",\n'
             # Truncated escaped JSON whose value holds an escaped quote, at the end of the text.
             r'{\"clientSecret\":\"ab\\\"fakeTrunc7'
@@ -15723,12 +15730,14 @@ def updated() {}
                          "user=admin&password=<redacted> next70", "cookie=<redacted>\n",
                          "encryption_key=<redacted> next72", r'access_token=\"<redacted>\" next73',
                          r'{\\\"password\\\":\\\"<redacted>\\\"} next74',
-                         '"mqttPass":"<redacted>","ledPin":"D2"} next75', "lockCodes:<redacted>"):
+                         '"mqttPass":"<redacted>","ledPin":"D2"} next75', "lockCodes:<redacted>",
+                         "value:<redacted>] next78", "'value': '<redacted>'} next79", "wifiKey=<redacted> next80",
+                         "Token <redacted> <redacted> next84"):
             assert redacted in report, f"{redacted!r} missing from the report: {report!r}"
         for kept in ("/devices?key=status&limit=5", '{"signature":"none"}', "token: expired", "pin: high",
                      "statusCode: 404", "if (token == null) next33",
                      "if (pin == 1234) next76", "lockCodes == null next77",
-                     "lock codes:\n1. next41"):
+                     "lock codes:\n1. next41", "[name:switch, value:on] authMode=away next85"):
             assert kept in report, f"{kept!r} was redacted as a credential: {report!r}"
 
         # A short quoted value after a prose key, an escaped-quote value after `=`, a header
@@ -15755,7 +15764,7 @@ def updated() {}
                        "fake51x", "4839212", "fake52x", "4839213", "4839214",
                        "4839215", "4839216", "4839217", "4839218",
                        "fakeLtr-wd", "fakeCma", "fakeCmb", "fakeCmc", "fakeCmd", "Cme", "fakeCmf", "fakeCmg", "fakeCmh",
-                       "fakeCmi", "4839219", "fakeRv"):
+                       "fakeCmi", "4839219", "fakeRv", "fakeRow", "fakeNk", "fakeTok7"):
             assert leaked not in report, (
                 f"credential {leaked!r} survived into the private-mode report: {report!r}")
 

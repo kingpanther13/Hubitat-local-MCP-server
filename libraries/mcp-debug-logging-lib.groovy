@@ -878,6 +878,12 @@ private String _bugReportScrubSecrets(String text) {
             at < 1 ? all : head + "<redacted>" + (rest.substring(0, at).contains("=") ? "" : rest.substring(at))
         }
         Map verdicts = [:]
+        // find(from) on a \G pattern that fails still tries every later start, so each failed test cost the rest of the
+        // text and a long paste of many names took quadratic time. Match at `from` only; the lookbehinds still see before it.
+        def matchAt = { m, int from ->
+            m.useTransparentBounds(true).region(from, src.length())
+            m.lookingAt()
+        }
         // The second test takes what the shared check leaves out: access tokens, which have their own setting there, authorization and signature.
         def secret = { String name ->
             if (!verdicts.containsKey(name)) verdicts.put(name, _appConfigSecretName(name) || name ==~ /(?i)(?:.*[._ -])?(?:access_?token|signature)|.*authorization/)
@@ -903,14 +909,14 @@ private String _bugReportScrubSecrets(String text) {
         // With no closing quote (a cut-off line), JSON goes to the line end and prose (secret: 'twas fine) to the next space.
         def word = src =~ /\G[ \t]*+\S*+/
         def quoted = { int from, boolean json ->
-            if (!quoteOpen.find(from)) return null
+            if (!matchAt(quoteOpen, from)) return null
             int start = quoteOpen.end()
             int end = quoteEnd(start, quoteOpen.group(1).length(), quoteOpen.group(2))
-            if (end < 0) end = json ? quoteOrLine.start() : word.find(start) ? word.end() : start
+            if (end < 0) end = json ? quoteOrLine.start() : matchAt(word, start) ? word.end() : start
             [start, end]
         }
         // A list or object ends at its matching bracket, brackets in strings aside, or at the end of the text when it was cut off.
-        def bracket = src =~ /(?<!\\)(\\*+)(")|(?<=[\[{:, ])'[^'\r\n]*+'(?=\s*+[,:\]}])|[\[\]{}]/
+        def bracket = src =~ /(?<!\\)(\\*+)(")|(?<=[\[{:, ])'[^'\r\n]*+'(?=\s*+[,:\]}])|([\[{])|[\]}]/
         def structureEnd = { int from ->
             int depth = 0
             int at = from
@@ -919,9 +925,9 @@ private String _bugReportScrubSecrets(String text) {
                 if (bracket.group(2) != null) {
                     if (quoteEnd(at, bracket.group(1).length(), '"') < 0) break
                     at = quoteOrLine.end()
-                } else if (bracket.group() in ["{", "["]) {
+                } else if (bracket.group(3) != null) {
                     depth++
-                } else if (bracket.group() in ["}", "]"] && --depth == 0) {
+                } else if (bracket.group().length() == 1 && --depth == 0) {
                     return at
                 }
             }
@@ -930,42 +936,65 @@ private String _bugReportScrubSecrets(String text) {
         // Several codes pasted after one name, on one line or several, each with a bullet or a slot number.
         String code = /(?:[-*+][ \t]++|\d{1,3}(?:[.)](?=[ \t])|[:=])[ \t]*+)?+\d{3,}+(?!\w|[.:\/-]\w)[^\s"',;&})\]\\]*+/
         def codeList = src =~ /\G${code}(?:\s*+(?:(?:[,;&]|and\b)\s*+)?+${code})*+/
+        def oneCode = src =~ /\G${code}/
         def scheme = src =~ /\G(?i:Bearer|Basic|Digest|Token)(?![^\s"'])[ \t]*+/
         def cookie = src =~ /\G[^"'\r\n]++/
         def assigned = src =~ /\G[^&\s"']++/
         def spaced = src =~ /\G[^\s"']++/
         def field = src =~ /\G(?:[^\s"',;]|[,;](?!${nextField}))++/
+        // Each run ends where it ends from any start inside it, so a name nested in a value (pw=pw=pw=) reuses the end found.
+        // A list of codes does too, from the start of any code in it.
+        Map runs = [:]
+        // Nested names share a run's end, so its trimmed end and last credential mark are found once: [trimmed, from, last].
+        Map shapes = [:]
+        def runEnd = { m, int from ->
+            def seen = runs.get(m)
+            if (seen != null && from >= seen[0] && from < seen[1] && (!m.is(codeList) || (matchAt(oneCode, from) && oneCode.end() <= seen[1]))) return seen[1]
+            if (!matchAt(m, from)) return -1
+            runs.put(m, [from, m.end()])
+            m.end()
+        }
         // The [start, end] to hide in the value at `from`, or null to keep it. `json`: the name was quoted.
         def valueSpan = { String name, int from, String sep, boolean json ->
-            boolean header = name ==~ /(?i).*(?:authorization|cookies?)/
-            boolean password = name =~ /(?i)pass|pwd|psw/
-            boolean codes = name ==~ /(?i).*(?:codes?|pins?)/
-            if (!header && flag.find(from)) return null
+            def ending = name =~ /(?i)(?:(authorization|(?:basic|digest)[._ -]*+auth)|(cookies?)|codes?|pins?)\z/
+            boolean ends = ending.find()
+            boolean cookies = ends && ending.group(2) != null
+            boolean header = cookies || (ends && ending.group(1) != null)
+            boolean codes = ends && !header
+            boolean password = name =~ /(?i)pass|pwd|psw|pw\z|(?:wi[._ -]*+fi|wpa|wep|preshared|network)[._ -]*+keys?\z/
+            if (!header && matchAt(flag, from)) return null
             def span = quoted(from, json)
             if (span != null) return span
-            if (from < src.length() && src.charAt(from).toString() in ["{", "["] && (json || codes || name ==~ /.*[sS]/)) return [from, structureEnd(from)]
-            int listed = codes && codeList.find(from) ? codeList.end() : -1
+            if ((src.startsWith("{", from) || src.startsWith("[", from)) && (json || codes || name.toLowerCase().endsWith("s"))) return [from, structureEnd(from)]
+            int listed = codes ? runEnd(codeList, from) : -1
             // Past a line break, an unquoted value counts only as a list of codes, unless the name is JSON.
-            if (!json && sep =~ /[\r\n]/) return listed < 0 ? null : [from, listed]
-            if (name ==~ /(?i).*cookies?/) return cookie.find(from) ? [from, cookie.end()] : null
+            if (!json && (sep.contains("\n") || sep.contains("\r"))) return listed < 0 ? null : [from, listed]
+            if (cookies) return matchAt(cookie, from) ? [from, cookie.end()] : null
             // After a scheme word (Bearer), which stays, any value goes. A password may itself be such a word, so there both go.
-            int start = scheme.find(from) ? scheme.end() : from
+            int start = matchAt(scheme, from) ? scheme.end() : from
             boolean any = header || start > from
             def run = sep == "=" ? assigned : password || any ? spaced : field
-            boolean found = run.find(start)
+            int end = runEnd(run, start)
             if (password) {
                 start = from
-                found = found || run.find(from)
+                if (end < 0) end = runEnd(run, from)
             }
-            if (!found) return null
-            int end = run.end()
+            if (end < 0) return null
             if (sep != "=" && !header) {
                 // Only a tight = rules out prose, so here the value must look like a credential: a digit or a mark, 16 characters,
                 // or six for a password, a closing mark included. An X-...-Secret style header names nothing else.
                 int whole = end - start
-                while (end > start && ",;.})]\\".indexOf(src.substring(end - 1, end)) >= 0) end--
-                String value = src.substring(start, end)
-                any = any || value =~ /[0-9=+\/_~.)\]}]/ || (password ? whole >= 6 : value.length() >= 16) || name ==~ /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/
+                def shape = shapes.get(end)
+                if (shape == null || start < shape[1]) {
+                    int cut = end
+                    while (cut > start && ",;.})]\\".indexOf(src.substring(cut - 1, cut)) >= 0) cut--
+                    int last = cut - 1
+                    while (last >= start && "0123456789=+/_~.)]}".indexOf(src.substring(last, last + 1)) < 0) last--
+                    shape = [cut, start, last]
+                    shapes.put(end, shape)
+                }
+                end = Math.max(shape[0], start)
+                any = any || shape[2] >= start || (password ? whole >= 6 : end - start >= 16) || name ==~ /(?i)x-.*(?:secret|passw(?:or)?d|pwd|key)/
                 if (!any) end = start
             }
             if (listed > end) end = listed
@@ -974,11 +1003,54 @@ private String _bugReportScrubSecrets(String text) {
         List spans = []
         // key=, sig= and auth= are ordinary words elsewhere, so they count only right before the value. A plain key=status stays.
         def plain = src =~ /\G(?i:[a-z]{0,15})[^\w\s&"'@$%-]?+(?=[\s&"']|\z)/
-        def equalSigns = src =~ /\G=++/
-        // A device attribute is a {name, dataType, value} row, so the name to judge is a value itself, before or after the one to hide.
+        // A device attribute or setting is a {name, ..., value} row (dataType for an attribute, type for a setting), so the name to
+        // judge is a value itself, before or after the one to hide. A JSON row's keys are double-quoted; a single-quoted or
+        // Groovy-map ([name:x, value:y]) row's are not. A Groovy map's value is unquoted and runs to the next entry or the close;
+        // a ] or } inside it (ab}cd) is part of the value, and so is one that cannot close the row's own bracket (a } in [ ]).
         String rowGap = /(?:\\*+")?+[^{}]{0,256}?"/
+        // A loose row ends at its own bracket, so the next row's name is not read; a list inside it ([on, off]) is crossed whole.
+        // The gap stops at the first key that fits, read as a possessive loop: a lazy group recurses once per character.
+        def looseGap = { String stop -> /(?:\\*+')?+(?:(?!(?<![\w.-])\\*+'?+${stop})(?:[^{}\[\]]|\[[^{}\[\]]{0,64}+\])){0,256}+(?<![\w.-])\\*+'?+/ }
         def rowValue = src =~ /\G\\*+"([\w. -]++)${rowGap}(?:current)?[vV]alue\\*+"\s*+:\s*+/
         def rowName = src =~ /\G${rowGap}name\\*+"\s*+:\s*+\\*+"([\w. -]++)\\*+"/
+        String valueKey = /(?:current)?[vV]alue\\*+'?+\s*+:/
+        String nameKey = /name\\*+'?+\s*+:\s*+\\*+'?+[\w. -]/
+        def looseValue = src =~ /\G\\*+'?+([\w. -]++)${looseGap(valueKey)}(?:current)?[vV]alue\\*+'?+\s*+:\s*+/
+        def looseName = src =~ /\G${looseGap(nameKey)}name\\*+'?+\s*+:\s*+\\*+'?+([\w. -]++)/
+        String entryEnd = /,(?![ \t]*+'?+[\w.-]++'?+[ \t]*+:)/
+        // A bracket pair inside the value (correct[ bracket] horse) is crossed whole, so its closer does not end the row.
+        String inner = /\[[^\[\]{}\r\n]{0,64}+\]|\{[^\[\]{}\r\n]{0,64}+\}/
+        def mapValue = src =~ /\G(?:${inner}|[^,\]}\r\n]|[\]}](?![\s,\])}]|\z)|${entryEnd})++/
+        Map mapValues = ["[": src =~ /\G(?:${inner}|[^,\]\r\n]|\](?![\s,\])}]|\z)|${entryEnd})++/, "{": src =~ /\G(?:${inner}|[^,}\r\n]|\}(?![\s,\])}]|\z)|${entryEnd})++/]
+        // A loose row's value runs to its entry's end, so a quote that closes before it (value:'correct' horse) is part of it.
+        def closesEntry = src =~ /\G\\*+['"][ \t]*+(?:[,\]}]|\z)/
+        def looseQuoted = { int from -> def q = quoted(from, true); q && matchAt(closesEntry, q[1]) ? q : null }
+        // The bracket that opens the row holding `at`, crossing lists inside it; null when none is near.
+        // A closer of the other kind (Kitchen } sensor in a [ ] row) is text, not a list.
+        def opener = { int at ->
+            List closers = []
+            for (int i = at - 1; i >= 0 && i >= at - 512; i--) {
+                String c = src.substring(i, i + 1)
+                if (c == "]" || c == "}") closers << c
+                else if (c == "[" || c == "{") {
+                    String close = c == "[" ? "]" : "}"
+                    while (closers && closers[-1] != close) closers.remove(closers.size() - 1)
+                    if (!closers) return c
+                    closers.remove(closers.size() - 1)
+                }
+            }
+            null
+        }
+        // The unquoted map value at `from` in the row whose key is at `at`; with no row bracket found, the longer reading hides more.
+        def mapSpan = { int at, int from ->
+            int end = runEnd(mapValue, from)
+            if (end < 0) return null
+            if (end < src.length() && "]}".contains(src.substring(end, end + 1))) {
+                def own = mapValues.get(opener(at))
+                end = own != null ? runEnd(own, from) : Math.max(runEnd(mapValues["["], from), runEnd(mapValues["{"], from))
+            }
+            [from, end]
+        }
         // Two words count as one name before code, pin or key: "lock code: 1234".
         def atom = src =~ /\G[^\s,()\[\]{}"'\\]++/
         def key = src =~ /(?<![\w.-])((?:\w++[ \t]++(?=(?:codes?|pins?|keys?)\b))?+[\w.-]++)(\\*+["']?+)(\s*+(?::=|=>(?=[\s"'\\])|[:=])\s*+)/
@@ -991,28 +1063,42 @@ private String _bugReportScrubSecrets(String text) {
             // An escaped line break before a name (\npin: 1234) reads as its first letter.
             if (!secret(name) && key.start() > 0 && src.substring(key.start() - 1, key.start()) == "\\" && name.length() > 1) name = name.substring(1)
             // pin == 1234 compares; password==abc, written tight, may still be a value that starts with an =.
-            if (sep.endsWith("=") && equalSigns.find(pos)) {
-                pos = equalSigns.end()
-                if (sep != "=" || flag.find(pos)) continue
+            if (sep.endsWith("=") && src.startsWith("=", pos)) {
+                while (src.startsWith("=", pos)) pos++
+                if (sep != "=" || matchAt(flag, pos)) continue
             }
             def span = null
-            if (json && name == "name" && rowValue.find(pos) && secret(rowValue.group(1))) {
-                // pos stays, as another secret may sit between the name and the value.
-                def rowSpan = valueSpan(rowValue.group(1), rowValue.end(), ":", true)
+            // A quoted key reads the JSON form first; a key that is not double-quoted (none, or single) reads the loose form.
+            boolean loose = !key.group(2).contains('"')
+            def row = name != "name" ? null : json && matchAt(rowValue, pos) ? rowValue : loose && matchAt(looseValue, pos) ? looseValue : null
+            if (row != null && secret(row.group(1))) {
+                def rowSpan = row.is(rowValue) ? valueSpan(row.group(1), row.end(), ":", true) : looseQuoted(row.end()) ?: mapSpan(key.start(), row.end())
                 if (rowSpan != null) spans << rowSpan
-            } else if (json && name in ["value", "currentValue"]) {
-                span = quoted(pos, true) ?: (atom.find(pos) ? [pos, atom.end()] : null)
-                if (span == null || !rowName.find(span[1]) || !secret(rowName.group(1))) span = null
+            } else if (name in ["value", "currentValue"]) {
+                // A loose value may hold a comma, so the shorter reading is tried too, and all up to the row's name is hidden.
+                // A JSON value that is not quoted is a number or a word, which holds none.
+                def q = loose ? looseQuoted(pos) : quoted(pos, true)
+                int atomEnd = q ? -1 : runEnd(atom, pos)
+                for (def cand : q ? [q] : [loose ? mapSpan(key.start(), pos) : null, atomEnd < 0 ? null : [pos, atomEnd]]) {
+                    row = cand == null ? null : json && matchAt(rowName, cand[1]) ? rowName : loose && matchAt(looseName, cand[1]) ? looseName : null
+                    if (row != null && secret(row.group(1))) {
+                        int cut = q || !loose ? -1 : src.lastIndexOf(",", row.start(1))
+                        span = cut > cand[1] ? [cand[0], cut] : cand
+                        break
+                    }
+                }
             } else if (secret(name)) {
                 span = valueSpan(name, pos, sep, json)
-            } else if (sep == "=" && name ==~ /(?i)(?:.*[._ -])?(?:sig|auth|key)/) {
-                boolean quotedValue = quoteOpen.find(pos)
-                if (quotedValue ? name ==~ /(?i)(?:.*\s)?(?:sig|auth|key)/ : !(name ==~ /(?i)(?:.*\s)?key/ && plain.find(pos))) span = valueSpan(name, pos, sep, json)
+            } else if (sep == "=") {
+                def ordinary = name =~ /(?i)(?:.*([._ -]))?(?:sig|auth|(key))/
+                if (ordinary.matches()) {
+                    boolean bare = ordinary.group(1) == null || ordinary.group(1) == " "
+                    if (matchAt(quoteOpen, pos) ? bare : !(bare && ordinary.group(2) != null && matchAt(plain, pos))) span = valueSpan(name, pos, sep, json)
+                }
             }
-            if (span != null) {
-                spans << span
-                pos = Math.max(pos, span[1])
-            }
+            // pos stays: a name inside the hidden value may own a value that runs past it. A list or object holds its names.
+            if (span != null) spans << span
+            if (span != null && (src.startsWith("{", span[0]) || src.startsWith("[", span[0]))) pos = Math.max(pos, span[1])
         }
         // A lock's setCode takes the code as its second argument, in a call, a log line or a command's parameters.
         String second = /[\[(]\s*+[^,\[\]{}()\r\n]{0,32}+,\s*+/
@@ -1022,18 +1108,22 @@ private String _bugReportScrubSecrets(String text) {
             int at = 0
             while (finder.find(at)) {
                 at = finder.end()
-                def span = quoted(at, true) ?: (atom.find(at) ? [at, atom.end()] : null)
-                if (span != null && (!commandLast || isSetCode.find(span[1]))) spans << span
+                def span = quoted(at, true) ?: (matchAt(atom, at) ? [at, atom.end()] : null)
+                if (span != null && (!commandLast || matchAt(isSetCode, span[1]))) spans << span
             }
         }
+        // A scheme word with no header name needs a credential's shape: "Token expired at midnight" is prose. Found in the
+        // original text, so a value glued to it (password:x]Bearer) does not hide the word and leave the token.
+        def schemed = src =~ /(?i)\b(?:Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])([A-Za-z0-9._~+\/=-]{16,})/
+        // Each search starts inside the last token, which may end in another scheme word and its token.
+        for (int at = 0; schemed.find(at); at = schemed.start(1)) spans << [schemed.start(1), schemed.end(1)]
         StringBuilder out = new StringBuilder()
         int done = 0
         spans.sort { it[0] }.each { span ->
             if (span[0] >= done) out.append(src.substring(done, span[0])).append("<redacted>")
             done = Math.max(done, span[1])
         }
-        // A scheme word with no header name needs a credential's shape: "Token expired at midnight" is prose.
-        return out.append(src.substring(done)).toString().replaceAll(/(?i)\b(Bearer|Basic|Digest|Token)[ \t]+(?=[A-Za-z0-9._~+\/=-]{16,})(?=[A-Za-z0-9._~+\/=-]*[0-9=+\/])[A-Za-z0-9._~+\/=-]{16,}/, '$1 <redacted>')
+        return out.append(src.substring(done)).toString()
     }.call(null)
 }
 

@@ -12,7 +12,8 @@
     "tests/fixtures/",
     "tests/sdk_conformance_test.py",
     "tests/sdk_conformance_helpers.py",
-    "tests/sdk-conformance-requirements.txt"
+    "tests/sdk-conformance-requirements.txt",
+    ".github/scripts/ephemeral_fast_ci.rb"
   ],
   "physical": [
     "e2e-deadman-watchdog-v3.groovy",
@@ -20,6 +21,8 @@
     ".github/workflows/hub-e2e.yml",
     ".github/scripts/lease_acquire.sh",
     ".github/scripts/lease_release.sh",
+    ".github/scripts/mcp_modern.sh",
+    ".github/scripts/mcp_probe_hub.sh",
     ".github/scripts/mcp_setup_env.sh",
     ".github/scripts/mcp_validate_package_tool.sh",
     ".github/scripts/mcp_watchdog_lib.sh",
@@ -36,7 +39,6 @@
     ".github/scripts/publish_fork_bundle.sh",
     ".github/scripts/lane_gate.js",
     ".github/scripts/hub_relevant_paths.json",
-    ".github/scripts/ephemeral_fast_ci.rb",
     ".github/scripts/resume_ephemeral_ci.rb",
     ".github/workflows/ephemeral-fast-ci-completed.yml"
   ]

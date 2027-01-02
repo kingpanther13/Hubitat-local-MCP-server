@@ -5624,63 +5624,74 @@ private boolean _appConfigEmptyValue(value) {
 // "passThrough", "compass", "tokenizer", "secretary" are not secrets. A hit is ignored when the
 // next word marks metadata ABOUT the secret ("passwordSet", "tokenCount", "tokenExpiry").
 private boolean _appConfigSecretName(name) {
-    String raw = name?.toString()
-    if (!raw) return false
-    // OAuth access tokens are governed by the redactAccessTokens setting, which deliberately leaves
-    // them readable by default so the AI can read endpoint URLs.
-    if (raw ==~ /(?i)access_?token/) return false
-    // Cheap prefilter: a large app has 500-1000 keys and almost none can match.
-    String lower = raw.toLowerCase()
-    if (!(lower.contains("pass") || lower.contains("pwd") || lower.contains("secret") || lower.contains("token") ||
-          lower.contains("key") || lower.contains("credential") || lower.contains("psk") || lower.contains("pin") || lower.contains("code") ||
-          lower.contains("psw") || lower.contains("cookie") || lower.contains("session") || lower.contains("bearer"))) return false
-    // The word split below misreads mixed capitals ("APIkey" as "AP Ikey").
-    if (lower ==~ /.*(?:(?:api|access|secret|private)key|passw(?:or)?d)/) return true
-    String spaced = raw.replaceAll(/([a-z0-9])([A-Z])/, '$1 $2').replaceAll(/([A-Z]+)([A-Z][a-z])/, '$1 $2')
-    List words = spaced.toLowerCase().split(/[^a-z]+/).findAll { part -> part }
-    Set metadata = ["count", "counter", "cnt", "expiry", "expires", "expire", "expired", "expiration", "time",
-                    "timestamp", "date", "length", "len", "type", "enabled", "enable", "set", "required", "url",
-                    "uri", "endpoint", "timeout", "interval", "mode", "policy", "hint", "label", "name"] as Set
-    Set keyQualifiers = ["api", "access", "private", "auth", "client", "secret", "encryption", "signing", "shared"] as Set
-    Set pinQualifiers = ["lock", "user", "access", "pass", "disarm", "arm", "alarm", "security", "unlock", "auth", "entry", "keypad", "door",
-                         "master", "admin", "guest", "installer", "duress", "gate", "garage", "hsm", "panel", "safe", "vault"] as Set
-    Set hardwarePins = ["led", "gpio", "relay", "io", "digital", "analog", "data", "output", "input", "sensor", "pwm", "signal", "button",
-                        "power", "reset", "enable", "interrupt", "irq", "clock", "clk", "sda", "scl", "tx", "rx", "servo", "motor", "trigger", "echo"] as Set
-    // A credential word anywhere in the name ("keypadInputPin", "alarmResetCode") outranks a hardware word,
-    // except a board word right before the pin ("doorLedPin") or a status or location word before the code
-    // ("lockErrorCode", "lockZipCode").
-    boolean qualified = words.any { it in pinQualifiers }
-    Set boardPins = ["led", "gpio", "relay", "pwm", "servo", "motor", "sda", "scl", "clk", "clock", "irq", "analog", "digital", "tx", "rx", "io"] as Set
-    Set statusCodes = ["status", "error", "result", "response", "reason", "fault", "event", "state", "zip", "postal", "country", "area"] as Set
-    for (int idx = 0; idx < words.size(); idx++) {
-        String w = words[idx]
-        String prev = idx > 0 ? words[idx - 1] : null
-        String next = idx + 1 < words.size() ? words[idx + 1] : null
-        boolean hit = w.contains("password") || w.contains("passwd") || w.contains("passphrase") ||
-            w.contains("passcode") || w.contains("pwd") || w.contains("apikey") || w.contains("privatekey") ||
-            w.contains("accesskey") || (w.contains("secret") && !w.startsWith("secretar")) ||
-            w.endsWith("token") || w.endsWith("tokens") || w.startsWith("credential") || w == "psk" || w == "psw" ||
-            // A session cookie or bearer string is a live login ("hubSecurityCookie", "sessionId", "bearerAuth").
-            w.endsWith("cookie") || w.endsWith("cookies") || w == "session" || w == "sessions" || w.startsWith("bearer") ||
-            // "pass" alone is a password only as the final word ("mqttPass") or split from its
-            // own suffix ("passWord"); "passThrough", "passMode", and "byPass" are not.
-            (w == "pass" && prev != "by" && (next == null || next in ["word", "phrase", "code", "key"])) ||
-            (keyQualifiers.contains(w) && (next == "key" || next == "keys")) ||
-            // A PIN, and a code with a credential word or right after "pin" ("userCodes"), within the
-            // exceptions above; with no credential word any hardware word frees a pin ("ledPin").
-            (w in ["pin", "pins", "pincode", "pincodes"] && (qualified ? !(prev in boardPins) : !(prev in hardwarePins))) ||
-            (w in ["code", "codes"] && !(prev in statusCodes) && (qualified || prev in ["pin", "pins"])) ||
-            // One-word forms: "userpin", "alarmcode", "HSMPIN".
-            _appConfigQualifiedSuffix(w, pinQualifiers)
-        if (!hit) continue
-        // A metadata word right after the hit ("passwordSet", "tokenCount"); for the two-word
-        // "api key" form the metadata word follows "key".
-        boolean twoWords = ((next == "key" || next == "keys") && keyQualifiers.contains(w)) || (w in ["pin", "pins"] && next in ["code", "codes"])
-        String after = twoWords ? (idx + 2 < words.size() ? words[idx + 2] : null) : next
-        if (after != null && metadata.contains(after)) continue
-        return true
-    }
-    return false
+    // The body runs in a closure, whose class carries its call sites: the server class sits at the JVM's constant-pool limit.
+    return { wrapped ->
+        String raw = name?.toString()
+        if (!raw) return false
+        // OAuth access tokens are governed by the redactAccessTokens setting, which deliberately leaves
+        // them readable by default so the AI can read endpoint URLs.
+        if (raw ==~ /(?i)access_?token/) return false
+        // Cheap prefilter: a large app has 500-1000 keys and almost none can match.
+        String lower = raw.toLowerCase()
+        if (!(lower.contains("pass") || lower.contains("pwd") || lower.contains("secret") || lower.contains("token") ||
+              lower.contains("key") || lower.contains("credential") || lower.contains("psk") || lower.contains("pin") || lower.contains("code") ||
+              lower.contains("psw") || lower.contains("cookie") || lower.contains("session") || lower.contains("bearer") || lower.contains("auth") ||
+              lower.contains("pw") || lower.contains("jwt"))) return false
+        // The word split below misreads mixed capitals ("APIkey" as "AP Ikey").
+        if (lower ==~ /.*(?:(?:api|access|secret|private)key|passw(?:or)?d)/) return true
+        String spaced = raw.replaceAll(/([a-z0-9])([A-Z])/, '$1 $2').replaceAll(/([A-Z]+)([A-Z][a-z])/, '$1 $2')
+        // The word split drops digits, so a Z-Wave S2 key ("zwaveS2Key") is matched before it.
+        if (spaced.toLowerCase() ==~ /(?:.*[^a-z])?s2[ _.-]?keys?/) return true
+        // "WiFi" splits in two.
+        List words = spaced.toLowerCase().replaceAll(/wi[^a-z]*+fi/, "wifi").split(/[^a-z]+/).findAll { part -> part }
+        Set metadata = ["count", "counter", "cnt", "expiry", "expires", "expire", "expired", "expiration", "time",
+                        "timestamp", "date", "length", "len", "type", "enabled", "enable", "set", "required", "url",
+                        "uri", "endpoint", "timeout", "interval", "mode", "policy", "hint", "label", "name"] as Set
+        Set keyQualifiers = ["api", "access", "private", "auth", "client", "secret", "encryption", "signing", "shared",
+                             "wifi", "wpa", "wep", "preshared", "network", "hmac"] as Set
+        Set pinQualifiers = ["lock", "user", "access", "pass", "disarm", "arm", "alarm", "security", "unlock", "auth", "entry", "keypad", "door",
+                             "master", "admin", "guest", "installer", "duress", "gate", "garage", "hsm", "panel", "safe", "vault"] as Set
+        Set hardwarePins = ["led", "gpio", "relay", "io", "digital", "analog", "data", "output", "input", "sensor", "pwm", "signal", "button",
+                            "power", "reset", "enable", "interrupt", "irq", "clock", "clk", "sda", "scl", "tx", "rx", "servo", "motor", "trigger", "echo"] as Set
+        // A credential word anywhere in the name ("keypadInputPin", "alarmResetCode") outranks a hardware word,
+        // except a board word right before the pin ("doorLedPin") or a status or location word before the code
+        // ("lockErrorCode", "lockZipCode").
+        boolean qualified = words.any { it in pinQualifiers }
+        Set boardPins = ["led", "gpio", "relay", "pwm", "servo", "motor", "sda", "scl", "clk", "clock", "irq", "analog", "digital", "tx", "rx", "io"] as Set
+        Set statusCodes = ["status", "error", "result", "response", "reason", "fault", "event", "state", "zip", "postal", "country", "area"] as Set
+        for (int idx = 0; idx < words.size(); idx++) {
+            String w = words[idx]
+            String prev = idx > 0 ? words[idx - 1] : null
+            String next = idx + 1 < words.size() ? words[idx + 1] : null
+            boolean hit = w.contains("password") || w.contains("passwd") || w.contains("passphrase") ||
+                w.contains("passcode") || w.contains("pwd") || w.contains("apikey") || w.contains("privatekey") ||
+                w.contains("accesskey") || (w.contains("secret") && !w.startsWith("secretar")) ||
+                w.endsWith("token") || w.endsWith("tokens") || w.startsWith("credential") || w in ["psk", "psw", "pw", "jwt"] ||
+                // A session cookie or bearer string is a live login ("hubSecurityCookie", "sessionId", "bearerAuth").
+                w.endsWith("cookie") || w.endsWith("cookies") || w == "session" || w == "sessions" || w.startsWith("bearer") ||
+                // An auth header or Basic auth string is a login too ("authHeader", "basicAuth"); its username is not ("basicAuthUser").
+                (w in ["auth", "authorization"] && next in ["header", "headers"]) || (w == "auth" && prev in ["basic", "digest"] && !(next in ["user", "username"])) ||
+                // "pass" alone is a password only as the final word ("mqttPass") or split from its
+                // own suffix ("passWord"); "passThrough", "passMode", and "byPass" are not.
+                (w == "pass" && prev != "by" && (next == null || next in ["word", "phrase", "code", "key"])) ||
+                (keyQualifiers.contains(w) && (next == "key" || next == "keys")) ||
+                // A PIN, and a code with a credential word or right after "pin" ("userCodes"), within the
+                // exceptions above; with no credential word any hardware word frees a pin ("ledPin").
+                (w in ["pin", "pins", "pincode", "pincodes"] && (qualified ? !(prev in boardPins) : !(prev in hardwarePins))) ||
+                (w in ["code", "codes"] && !(prev in statusCodes) && (qualified || prev in ["pin", "pins"])) ||
+                // One-word forms: "userpin", "alarmcode", "HSMPIN".
+                _appConfigQualifiedSuffix(w, pinQualifiers)
+            if (!hit) continue
+            // A metadata word right after the hit ("passwordSet", "tokenCount"); for the two-word
+            // "api key" and "auth header" forms it follows the second word.
+            boolean twoWords = ((next == "key" || next == "keys") && keyQualifiers.contains(w)) || (w in ["pin", "pins"] && next in ["code", "codes"]) ||
+                (w in ["auth", "authorization"] && next in ["header", "headers"])
+            String after = twoWords ? (idx + 2 < words.size() ? words[idx + 2] : null) : next
+            if (after != null && metadata.contains(after)) continue
+            return true
+        }
+        return false
+    }.call(null)
 }
 
 private boolean _appConfigQualifiedSuffix(String word, Set qualifiers) {

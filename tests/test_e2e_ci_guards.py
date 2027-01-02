@@ -208,6 +208,97 @@ def test_run_gate_status_reads_only_a_decided_gate(available, lane, expected_sta
     assert gate.count('echo "available=false" >> "$GITHUB_OUTPUT"\n            echo "lane=no-secret"') == 2
 
 
+@pytest.mark.parametrize("pr_input, resolved, labels, lane, skip_install, expected", [
+    ("", "", "", "full", "", ("c" * 40, "success")),            # plain dispatch: the dispatched ref is what ran
+    ("7", "b" * 40, "", "full", "", ("b" * 40, "success")),     # pr_number: the PR head the install resolved
+    ("7", "b" * 40, "e2e:skip", "full", "", ("b" * 40, "pending")),
+    # skip_install tested the code already on the hub, and a one-off ran a few tests: neither speaks for the PR.
+    ("7", "", "", "full", "true", ("c" * 40, "success")),
+    ("7", "b" * 40, "", "oneoff", "", ("c" * 40, "pending")),
+    ("7", "", "", "full", "", None),                            # no resolved head: nothing posted, no live read
+    ("7x", "", "", "full", "", None),                           # refused before any post
+])
+@pytest.mark.parametrize("head_repo", ["owner/repo", "someone/fork"])
+@pytest.mark.parametrize("fast", ["ready", "deferred", "unread"])
+@pytest.mark.parametrize("ref", ["feature/$USER", "main"])  # a branch name is compared literally
+@pytest.mark.parametrize("head_now", ["d", "c", "unread"])
+def test_dispatch_gate_status_lands_on_the_tested_pr_head(pr_input, resolved, labels, lane, skip_install, expected,
+                                                          head_repo, fast, ref, head_now, tmp_path):
+    workflow = (ROOT / ".github/workflows/hub-e2e.yml").read_text()
+    step = workflow.split("      - name: Post e2e gate status\n", 1)[1].split("\n      - ", 1)[0]
+    command = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    values = {"steps.gate.outputs.available": "true", "steps.gate.outputs.lane": lane, "github.ref_name": ref,
+              "steps.run_e2e.outcome": "success", "github.sha": "c" * 40, "github.repository": "owner/repo"}
+    command = re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: values.get(m.group(1), ""), command)
+    posted, event = tmp_path / "posted", tmp_path / "event"
+    # The PR's branch is "feature/$USER", whose $ the shell must not expand. "unread" fails the whole-PR read (fast) or the head read (head_now);
+    # the fast-CI check sees the PR with its head set to the resolved one.
+    pr_json = json.dumps({"head": {"ref": "feature/$USER", "sha": "d" * 40}})
+    head_sha = {"d": "d" * 40, "c": "c" * 40}.get(head_now)
+    script = f'''gh() {{
+  case "$*" in
+    *statuses/*) printf '%s\\n' "$@" > '{posted}' ;;
+    *.head.sha*) [ -n "{head_sha or ""}" ] && echo {head_sha} ;;
+    *.labels*) echo "{labels}" ;;
+    *pulls/7) [ "{fast}" != unread ] && echo '{pr_json}' ;;
+  esac
+}}
+ruby() {{ cp "$GITHUB_EVENT_PATH" '{event}'; echo "result={fast}" >> "$GITHUB_OUTPUT"; }}
+''' + command
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True,
+                            env={**os.environ, "PR_INPUT": pr_input, "PR_HEAD_SHA_RESOLVED": resolved,
+                                 "PR_HEAD_REPO_RESOLVED": head_repo, "SKIP_INSTALL": skip_install,
+                                 "DISPATCH_REF": ref})
+    # Only a full, installed run of a same-repo head, dispatched from the PR's branch once its fast CI passed,
+    # speaks for the PR. Any other dispatch with pr_number posts on its own commit, or nowhere when that commit
+    # is (or may be) the PR's head.
+    candidate = pr_input == "7" and lane == "full" and not skip_install and head_repo == "owner/repo"
+    if candidate and resolved and fast != "unread" and ref == "feature/$USER":
+        assert json.loads(event.read_text())["pull_request"]["head"]["sha"] == resolved
+    if pr_input == "7" and not (candidate and (not resolved or (ref == "feature/$USER" and fast == "ready"))):
+        if head_now != "d":
+            assert result.returncode == 0, result.stderr
+            assert not posted.exists()
+            return
+        expected = ("c" * 40, "success" if lane == "full" else "pending")
+    if expected is None:
+        assert result.returncode != 0 and not posted.exists()
+        return
+    assert result.returncode == 0, result.stderr
+    args = posted.read_text().splitlines()
+    assert f"repos/owner/repo/statuses/{expected[0]}" in args and f"state={expected[1]}" in args
+
+
+@pytest.mark.parametrize("fail_first_hold", [False, True])
+def test_late_skip_reposts_pending_and_retries_the_post(fail_first_hold, tmp_path):
+    """e2e:skip added after the first label read puts the gate back to pending, through a failed POST too."""
+    workflow = (ROOT / ".github/workflows/hub-e2e.yml").read_text()
+    step = workflow.split("      - name: Post e2e gate status\n", 1)[1].split("\n      - ", 1)[0]
+    command = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    values = {"steps.gate.outputs.available": "true", "steps.gate.outputs.lane": "full",
+              "steps.run_e2e.outcome": "success", "github.event.pull_request.head.sha": "a" * 40,
+              "github.event.pull_request.number": "42", "github.repository": "owner/repo"}
+    command = re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: values.get(m.group(1), ""), command)
+    posted, reads, holds = tmp_path / "posted", tmp_path / "reads", tmp_path / "holds"
+    script = f'''sleep() {{ :; }}
+gh() {{
+  case "$*" in
+    *state=pending*)
+      echo try >> '{holds}'
+      if [ "{str(fail_first_hold).lower()}" = true ] && [ "$(wc -l < '{holds}')" -eq 1 ]; then return 1; fi
+      printf '%s\\n' "$@" | grep '^state=' >> '{posted}' ;;
+    *statuses/*) printf '%s\\n' "$@" | grep '^state=' >> '{posted}' ;;
+    *.labels*)
+      echo read >> '{reads}'
+      if [ "$(wc -l < '{reads}')" -gt 1 ]; then echo e2e:skip; else echo e2e:full; fi ;;
+  esac
+}}
+''' + command
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert posted.read_text().splitlines() == ["state=success", "state=pending"]
+
+
 @pytest.mark.parametrize("step_name, flag", [
     ("id: gate", "labels_ok"),
     ("name: Post e2e gate status", "LABELS_OK"),
@@ -330,6 +421,26 @@ def test_ephemeral_gate_skips_cleanly_and_resolves_the_tested_head(case, files, 
         # The test run skips on this reason instead of waiting for a hub.
         assert expected in summary.read_text()
         assert expected in (tmp_path / "unavailable" / "reason.txt").read_text()
+
+
+def test_every_script_the_physical_e2e_job_runs_is_hub_relevant():
+    """A script the e2e job runs from the PR checkout, or one it sources, is on the path list, or a change to it skips e2e."""
+    rules = json.loads((ROOT / ".github/scripts/hub_relevant_paths.json").read_text())
+    listed = set(rules["both"] + rules["physical"])
+    workflow = (ROOT / ".github/workflows/hub-e2e.yml").read_text()
+    job = workflow[workflow.index("\n  e2e:\n"):]
+    todo = set(re.findall(r"\.github/scripts/[\w.-]+", job))
+    seen = set()
+    while todo:
+        path = todo.pop()
+        seen.add(path)
+        if path.endswith(".sh"):
+            text = (ROOT / path).read_text()
+            for name in re.findall(r'^\s*(?:source|\.)\s+"\$\(dirname [^)]*\)/([\w.-]+)"', text, re.M):
+                if ".github/scripts/" + name not in seen:
+                    todo.add(".github/scripts/" + name)
+    assert ".github/scripts/mcp_modern.sh" in seen and ".github/scripts/mcp_watchdog_lib.sh" in seen
+    assert sorted(seen - listed) == []
 
 
 def test_hub_lanes_share_one_path_list_and_agree_per_file(tmp_path):

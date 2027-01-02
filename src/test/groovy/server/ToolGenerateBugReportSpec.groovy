@@ -8,6 +8,10 @@ import support.TestHub
 import support.TestLocation
 import support.ToolSpecBase
 
+/**
+ * Spec for toolGenerateBugReport (libraries/mcp-debug-logging-lib.groovy), served as hub_report_issue:
+ * the report it builds, and its privacy filter _bugReportScrubSecrets.
+ */
 class ToolGenerateBugReportSpec extends ToolSpecBase {
 
     @Shared private TestLocation sharedLocation = new TestLocation()
@@ -2760,6 +2764,7 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '/x?APIkey=swordfish12&b=1'                                      | '/x?APIkey=<redacted>&b=1'
         '"PASSwd":"swordfish"'                                           | '"PASSwd":"<redacted>"'
         'proxyAuthorization: Basic dXNlcjpwYXNz'                         | 'proxyAuthorization: Basic <redacted>'
+        'basicAuth: dXNlcjpwYXNz'                                        | 'basicAuth: <redacted>'
         'hub_key=swordfish'                                              | 'hub_key=<redacted>'
         '{"apiKeys":["swordfish","hunter"],"battery":90}'                | '{"apiKeys":<redacted>,"battery":90}'
         '{"clientTokens":{"1":"swordfish"},"battery":90}'                | '{"clientTokens":<redacted>,"battery":90}'
@@ -2768,6 +2773,62 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         '{user: bob, password: apple}'                                   | '{user: bob, password: <redacted>}'
         'failed with password: admin, then retried'                      | 'failed with password: <redacted>, then retried'
         '{"name":"userCode","password":"swordfish","value":"4857"}'      | '{"name":"userCode","password":"<redacted>","value":"<redacted>"}'
+        // A setting row printed as a Groovy map or with single quotes, either way round.
+        '[[name:wifiPassword, type:password, value:fakeRow1x]]'          | '[[name:wifiPassword, type:password, value:<redacted>]]'
+        '[name:apiKey, value:fakeRow2key]'                               | '[name:apiKey, value:<redacted>]'
+        "{'name': 'password', 'value': 'fakeRow3x'}"                     | "{'name': 'password', 'value': '<redacted>'}"
+        "[{'name':'apiKey','dataType':'STRING','value':'fakeRow4key'}]"  | "[{'name':'apiKey','dataType':'STRING','value':'<redacted>'}]"
+        '[value:fakeRow5x, name:password]'                               | '[value:<redacted>, name:password]'
+        // A Groovy map's value is the whole entry, letters only or with spaces.
+        '[name:wifiKey, type:text, value:sunshinehouse]'                 | '[name:wifiKey, type:text, value:<redacted>]'
+        '[name:wifiPassword, value:correct horse battery]'               | '[name:wifiPassword, value:<redacted>]'
+        '[value:my secret phrase, name:password]'                        | '[value:<redacted>, name:password]'
+        '[name:apiKey, currentValue:abc, unit:null]'                     | '[name:apiKey, currentValue:<redacted>, unit:null]'
+        '[[name:color, value:blue], [name:wifiKey, value:abcdefgh]]'     | '[[name:color, value:blue], [name:wifiKey, value:<redacted>]]'
+        'pw: swordfish'                                                  | 'pw: <redacted>'
+        'wifiKey: sunshinehouse'                                         | 'wifiKey: <redacted>'
+        'wi_fi_key: sunshinehouse'                                       | 'wi_fi_key: <redacted>'
+        'wi.fi.key: sunshinehouse'                                       | 'wi.fi.key: <redacted>'
+        'wi__fi_key: sunshinehouse'                                      | 'wi__fi_key: <redacted>'
+        'wifi__key: sunshinehouse'                                       | 'wifi__key: <redacted>'
+        'basic__auth: dXNlcjpwYXNz'                                      | 'basic__auth: <redacted>'
+        "[name:wifiKey, values:[a, b], value:abcdefgh]"                  | "[name:wifiKey, values:[a, b], value:<redacted>]"
+        'password:'                                                      | 'password:'
+        "{'name':'apiKey','values':['a','b'],'value':'fakeRow6key'}"     | "{'name':'apiKey','values':['a','b'],'value':'<redacted>'}"
+        "{'name':'pin','value':1234,'unit':'keep'} after retry"          | "{'name':'pin','value':<redacted>,'unit':'keep'} after retry"
+        "{'name':'wifiKey','value':correct horse,'unit':'keep'}"          | "{'name':'wifiKey','value':<redacted>,'unit':'keep'}"
+        "{'name':'pin','value':1234} after retry"                         | "{'name':'pin','value':<redacted>} after retry"
+        '[name:wifiPassword, value:ab}cd9] after'                        | '[name:wifiPassword, value:<redacted>] after'
+        '[value:ab}cd9, name:wifiKey] after'                             | '[value:<redacted>, name:wifiKey] after'
+        '[name:wifiPassword, value:ab]cd9] after'                        | '[name:wifiPassword, value:<redacted>] after'
+        '[name:pin, value:1234]) after'                                  | '[name:pin, value:<redacted>]) after'
+        // Only the row's own bracket closes it, so a } in a [ ] row (or a ] in a { } row) is part of the value.
+        '[name:wifiPassword, value:correct} horse] after'                | '[name:wifiPassword, value:<redacted>] after'
+        '[name:wifiPassword, value:correct[ bracket] horse] after'      | '[name:wifiPassword, value:<redacted>] after'
+        '{name:wifiPassword, value:correct{ bracket} horse} after'      | '{name:wifiPassword, value:<redacted>} after'
+        '[value:correct[ bracket] horse, name:wifiPassword] after'      | '[value:<redacted>, name:wifiPassword] after'
+        // A loose row's value is not quoted, so a quote that closes before the entry ends is part of it.
+        "[name:wifiPassword, value:'correct' horse] after"              | '[name:wifiPassword, value:<redacted>] after'
+        "[value:'correct' horse, name:wifiPassword] after"              | '[value:<redacted>, name:wifiPassword] after'
+        '[value:correct} horse, name:wifiPassword] after'                | '[value:<redacted>, name:wifiPassword] after'
+        "{'name':'wifiKey','value':ab] cd} after"                        | "{'name':'wifiKey','value':<redacted>} after"
+        '[label:Kitchen } sensor, value:correct} horse, name:wifiPassword]' | '[label:Kitchen } sensor, value:<redacted>, name:wifiPassword]'
+        '[label:Kitchen ] sensor, value:correct} horse, name:wifiPassword]' | '[label:Kitchen ] sensor, value:<redacted>, name:wifiPassword]'
+        '{name:pin, value:1234} after [ok]'                              | '{name:pin, value:<redacted>} after [ok]'
+        // A next key in the other quote style still ends the value.
+        '{\'value\':1234,"name":"pin"} after'                              | '{\'value\':<redacted>,"name":"pin"} after'
+        '{\'value\':correct horse,"name":"wifiPassword"} after'             | '{\'value\':<redacted>,"name":"wifiPassword"} after'
+        // A value may itself hold what looks like a next field; it is hidden with the rest.
+        '[name:wifiPassword, value:correct,"unit":hunter2]'               | '[name:wifiPassword, value:<redacted>]'
+        '{\'value\':correct,"unit":hunter2,"name":"wifiPassword"} after'    | '{\'value\':<redacted>,"name":"wifiPassword"} after'
+        // A JSON row's unquoted value is a number, so the fields after it stay.
+        '{"value":1234,"unit":"keep","name":"pin"} after'               | '{"value":<redacted>,"unit":"keep","name":"pin"} after'
+        "{'value':correct horse battery, 'name':'wifiPassword'} after"   | "{'value':<redacted>, 'name':'wifiPassword'} after"
+        // A value glued to a scheme word does not take the word and leave the token.
+        'password:fakeGlue1]Bearer abcdefghijklmnop123'                  | 'password:<redacted> <redacted>'
+        // A map value takes a ] it cannot tell from its own close (ab]cd), so the scheme word goes with it.
+        '[name:wifiPassword, value:fakeGlue2]Bearer abcdefghijklmnop123' | '[name:wifiPassword, value:<redacted>'
+        'Token abc=ABCDEFGHIJKLMNOP0123=Bearer abcdefghijklmnop123'      | 'Token <redacted> <redacted>'
     }
 
     @Unroll
@@ -2784,9 +2845,28 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'mqttPass'        | true
         'encryption_key'  | true
         'access_token'    | true
+        'wifiKey'         | true
+        'zwaveS2Key'      | true
+        'authHeader'      | true
+        'pw'              | true
+        'jwt'             | true
+        'wiFiKey'         | true
+        'mqttPw'          | true
+        'basicAuthUsername' | false
         'ledPin'          | false
         'statusCode'      | false
         'deviceKey'       | false
+    }
+
+    @Unroll
+    def "a row whose name is no secret stays readable: #text"() {
+        expect:
+        script._bugReportScrubSecrets(text) == text
+
+        where:
+        text << ['[[name:color, value:blue], [name:level, value:50]]', '[name:switch, value:on, unit:null]', "{'name':'battery','value':'90'}",
+                 '{"name":"lock","dataType":"ENUM","values":["locked","unlocked"],"currentValue":"locked"}', 'the name: battery has value: 90',
+                 '[name:switch, value:on] authMode=away']
     }
 
     @Unroll
@@ -3018,14 +3098,36 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
     }
 
     @Unroll
+    def "a loose row with no key to end it is scrubbed on a small stack: #shape"() {
+        given: 'the hub runs a request on a small thread stack, and a debug log line scrubs the whole response'
+        String text = head + ('x; ' * 85) + ' then token=s3cretQ9 here'
+        String out = null
+        Throwable failed = null
+
+        when: 'a lazy gap read as a group recursed once per character and overflowed a hub tool guide section'
+        def worker = new Thread(null, { try { out = script._bugReportScrubSecrets(text) } catch (Throwable t) { failed = t } } as Runnable, 'small-stack', 128L * 1024)
+        worker.start()
+        worker.join()
+
+        then:
+        failed == null
+        out.endsWith('token=<redacted> here')
+
+        where:
+        shape                 | head
+        'name first'          | 'name:.'
+        'value first'         | "value:a, 'name'"
+    }
+
+    @Unroll
     def "a long run of key-like characters is scrubbed in linear time: #shape"() {
         given:
-        String text = (unit * (20000 / unit.size())) + tail + ' then token=s3cretQ9 here'
+        String text = (unit * (60000 / unit.size())) + tail + ' then token=s3cretQ9 here'
 
         // Warm up class loading and the JIT first, so elapsed measures the scan, not start-up.
         script._bugReportScrubSecrets('warm-up token=abc')
 
-        when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), and a repeated hyphen group overflowed the stack'
+        when: 'an unbounded prefix rescanned a dotted run from every dot (tens of seconds), a repeated hyphen group overflowed the stack, and each failed test at one spot scanned the rest of the text'
         long started = System.currentTimeMillis()
         String out = script._bugReportScrubSecrets(text)
         long elapsed = System.currentTimeMillis() - started
@@ -3055,6 +3157,9 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'compound Pin heads'          | 'aP'                              | ''
         'code keys'                   | 'userCode='                       | ''
         'passcode fragments'          | 'passcode=#'                      | ''
+        'unquoted map values'         | 'value:x '                        | ''
+        'unquoted map values, tight'  | 'value:'                          | 'x'
+        'nested names with a colon'   | 'pw:'                             | ''
         'form passwords'              | 'user=b&password='                | ''
         'setCode lists'               | 'setCode [1,'                     | ''
         'quoted setCode calls'        | 'setCode(1,"4,'                   | '\n'
@@ -3064,6 +3169,10 @@ class ToolGenerateBugReportSpec extends ToolSpecBase {
         'queries'                     | '?a=1&token='                     | ''
         'code words'                  | 'userpin'                         | ''
         'URL passwords'               | 'a://u:p@'                        | ''
+        'nested short passwords'      | 'pw='                             | ''
+        'one password each'           | 'pw=x '                           | ''
+        'password colons'             | 'password: '                      | ''
+        'unclosed quoted passwords'   | 'password="'                      | ''
         'setCode backslashes'         | '\\'                            | 'setCode(1,' + ('\\' * 10000) + 'x)'
         'lockCodes over lines'        | 'lockCodes:\n'                   | ''
         'spaced lock codes'           | 'lock codes:'                     | ''
