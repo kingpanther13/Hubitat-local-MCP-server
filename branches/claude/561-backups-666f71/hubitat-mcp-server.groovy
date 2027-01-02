@@ -36680,37 +36680,47 @@ def requireDestructiveConfirm(confirmParam) {
         throw new IllegalArgumentException("SAFETY CHECK FAILED: You must set confirm=true to use this tool. Did you create a backup with hub_create_backup first? Review the tool description for the mandatory pre-flight checklist, or call hub_get_tool_guide for the tool's full reference.")
     }
     if (state.lastBackupTimestamp && (now() - state.lastBackupTimestamp) <= 86400000) return
-    Long listEpoch = _latestLocalHubBackupEpoch()
+    List listed = _localHubBackupEpochs()
+    boolean writing = listed && (now() - listed[0]) <= 86400000 && _localBackupInProgress()
+    Long listEpoch = writing ? listed[1] : listed[0]
     if (listEpoch != null && (now() - listEpoch) <= 86400000) {
         state.lastBackupTimestamp = listEpoch
         return
     }
+    if (writing) throw new IllegalArgumentException("BACKUP REQUIRED: the hub is still writing its newest backup, and no finished one is from the last 24 hours. Repeat this call once that backup has finished.")
     def lastKnown = [state.lastBackupTimestamp, listEpoch].findAll { it != null }.max()
     throw new IllegalArgumentException("BACKUP REQUIRED: No hub backup found within the last 24 hours (checked this app's record and the hub's local backup list). You MUST call hub_create_backup FIRST and verify it succeeds before using this tool. Last backup: ${lastKnown ? formatTimestamp(lastKnown) : 'Never'}")
 }
-def _latestLocalHubBackupEpoch() {
+private boolean _localBackupInProgress() {
+    try {
+        def status = _parseJsonOrNull(hubInternalGet("/hub/backup/statusJson", null, 10))
+        return status instanceof Map && (status.backupInProgress == true || status.fullLocalBackupInProgress == true)
+    } catch (Exception e) {
+        mcpLog("warn", "hub-admin", "backup status unreadable, so the newest listed backup is taken as finished (${_hubErrorMessage(e)})")
+        return false
+    }
+}
+private List _localHubBackupEpochs() {
     try {
         def raw = hubInternalGet("/hub2/localBackups", null, 10)
         def parsed = raw ? new groovy.json.JsonSlurper().parseText(raw) : null
         if (!(parsed instanceof List)) {
             mcpLog("debug", "hub-admin", "local backup list returned a ${parsed == null ? 'null/empty' : (parsed instanceof Map ? 'JSON-object' : 'non-list')} body -- backup-gate fallback skipped")
-            return null
+            return []
         }
-        Long newest = null
+        List epochs = []
         parsed.each { entry ->
             def ts = (entry instanceof Map) ? entry.createTimeOrig?.toString() : null
             if (!ts) return
-            Long epoch = null
-            try { epoch = toDateTime(ts).time } catch (Exception ignored) { }
-            if (epoch != null && (newest == null || epoch > newest)) newest = epoch
+            try { epochs << toDateTime(ts).time } catch (Exception ignored) { }
         }
-        if (newest == null && !parsed.isEmpty()) {
+        if (!epochs && !parsed.isEmpty()) {
             mcpLog("warn", "hub-admin", "local backup list has ${parsed.size()} entries but no parseable createTimeOrig -- backup-gate fallback is blind (timestamp format drift?)")
         }
-        return newest
+        return epochs.sort().reverse()
     } catch (Exception e) {
         mcpLog("debug", "hub-admin", "local backup list unreadable (backup-gate fallback skipped): ${e.message}")
-        return null
+        return []
     }
 }
 def backupItemSource(String type, String id) {
@@ -39023,7 +39033,7 @@ Duplicates an existing MCP custom-engine rule into a new, independent rule with 
 
 Also sets the hub's automatic-backup schedule. Pass a `schedule` object {hour 0-23, minute 0-59, localBackupFrequency, cloudBackupFrequency (days; enum 0,1,2,3,5,7,14,21,28; 0=off), cloudBackupPassword}. An empty object, an unknown field or a bad value is refused before anything is sent. `scheduleOnly=true` (with a schedule) sets the schedule only and creates no backup. Omitted schedule fields are read-merged (keep their current value). `cloudBackupPassword` is optional: without it the stored password is kept, and a hub with none set stays without one; a blank one is refused. Remove a stored password in Settings > Backup and Restore. A schedule save the hub never answers, or answers with a server error (HTTP 5xx) or something unreadable, returns `outcome: "unknown"`: read the schedule with hub_list_backups(scope='hub_local') before retrying.
 
-A local backup, database or full, answers once the hub has written it. When the hub refuses one (another backup is running, or `full=true` without the subscription), `error` is its own reason and nothing was backed up; `partial:true` then means the settings sent on the same call were saved. With no answer in 150 seconds (57 for a 2025-11-25 client), or a server error (HTTP 5xx) or something unreadable, the call returns `outcome: "unknown"`. The hub finishes a backup it started, so check hub_list_backups(scope='hub_local') for a new entry before retrying. An entry can be listed while the hub is still writing it: use it only once its size stops changing. Destructive tools accept a finished one from that list. When a full backup fails, `hubAlert` is the hub's own alert about it (the disk space needed and available, for example); the hub keeps that alert until a full backup succeeds, so it can describe an earlier failure.
+A local backup, database or full, answers once the hub has written it. When the hub refuses one (another backup is running, or `full=true` without the subscription), `error` is its own reason and nothing was backed up; `partial:true` then means the settings sent on the same call were saved. With no answer in 150 seconds (57 for a 2025-11-25 client), or a server error (HTTP 5xx) or something unreadable, the call returns `outcome: "unknown"`. The hub finishes a backup it started, so check hub_list_backups(scope='hub_local') for a new entry before retrying. An entry can be listed while the hub is still writing it: use it only once its size stops changing. Destructive tools accept a finished one from that list, and refuse while the only recent one is still being written. When a full backup fails, `hubAlert` is the hub's own alert about it (the disk space needed and available, for example); the hub keeps that alert until a full backup succeeds, so it can describe an earlier failure.
 
 - **`cloud=true`** runs "Back up to the cloud now" (the cloud backup subscription): the hub makes a backup and uploads it, and answers when the upload ends. Send it alone, with confirm=true (other options only as an explicit false). A completed backup returns `success:true` with `parts` (database, zigbee, zwave, fileManager, upload: which parts the hub reports done); `degraded:true` with a `warning` means the hub finished with a problem it reported. After a failed one, `error` is the hub's answer and `lastCloudBackupMessage` the message the hub has stored, which can give the reason but can also be from an earlier backup; `hasCloudBackupEntitlements:false` means the hub has no cloud backup subscription. Check the cloud list for a new entry before retrying. This call does not update this app's own 24h backup record. The upload can take several minutes. If the call's answer is lost, or it returns `outcome: "unknown"` (the hub never answered, or answered with a server error (HTTP 5xx) or something unreadable), check hub_list_backups(scope='hub_cloud') for the new entry before retrying.
 - **`full=true`** creates a full local backup (Full Local Backup subscription): a `.tar.gz` with the database, File Manager files up to 100 MiB, and the Zigbee and Z-Wave data of radios that are on. It is listed with `fullBackup:true` and stamps the 24h gate like a database backup. The hub keeps only the newest full backup made this way: a new one replaces the last (scheduled ones stay). A hub without the feature (`hasFullLocalBackup:false` in the schedule block) refuses it. `mock=true` with `full=true` stamps the gate without any backup, like a database mock.
